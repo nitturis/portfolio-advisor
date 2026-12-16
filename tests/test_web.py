@@ -1,0 +1,308 @@
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+from src.web.server import create_server, parse_multipart_files
+from src.web.service import AdvisorConfig, save_inbox_upload
+
+
+def _build_multipart_body(boundary: str, fields: list[tuple[str, str, bytes]]) -> tuple[str, bytes]:
+    chunks: list[bytes] = []
+    for field_name, filename, payload in fields:
+        chunks.append(f"--{boundary}\r\n".encode("ascii"))
+        chunks.append(
+            f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'
+            f"Content-Type: text/csv\r\n\r\n".encode("ascii")
+        )
+        chunks.append(payload)
+        chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode("ascii"))
+    return f"multipart/form-data; boundary={boundary}", b"".join(chunks)
+
+
+class WebDashboardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        os.environ["PORTFOLIO_WEB_QUIET"] = "1"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.inbox = os.path.join(self.tmp.name, "inbox")
+        os.makedirs(self.inbox, exist_ok=True)
+
+        with open(os.path.join(self.inbox, "fixed_deposits.csv"), "w", encoding="utf-8") as f:
+            f.write(
+                "fd_id,bank,principal,interest_rate,maturity_date,auto_renew\n"
+                "FD001,HDFC,1000000,7.1,2026-12-28,No\n"
+            )
+        with open(os.path.join(self.inbox, "1000000001_Eqportfolio.csv"), "w", encoding="utf-8") as f:
+            f.write(
+                "Symbol,Qty,Avg.Price,LTP,Invested Value,Market Value,Unrealized Profit / Loss\n"
+                "BAJAJELEC,92,545.54,264.20,50190,24306,-25884\n"
+                "INFY,20,1400.00,1800.00,28000,36000,8000\n"
+            )
+
+        self.profile_path = os.path.join(self.tmp.name, "profile.json")
+        with open(self.profile_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "investor": {
+                        "dob": "1985-06-15",
+                        "retirement_age": 60,
+                        "monthly_surplus": 100000,
+                        "liquid_cash_and_savings": 500000,
+                        "min_emergency_buffer": 1000000,
+                        "annual_ltcg_exempt_limit": 125000,
+                        "tax_slab_pct": 30,
+                    },
+                    "spouse": {"liquid_cash_and_savings": 0},
+                    "goals": [
+                        {
+                            "label": "Child 1 Edu",
+                            "target_year": 2031,
+                            "target_amount_today": 1500000,
+                            "inflation_pct": 8,
+                            "priority": 1,
+                            "preferred_fund": "DSP AGGRESSIVE HYBRID FUND - DIRECT PLAN",
+                        }
+                    ],
+                    "liabilities": [],
+                },
+                f,
+            )
+
+        self.assets_path = os.path.join(self.tmp.name, "assets.json")
+        with open(self.assets_path, "w", encoding="utf-8") as f:
+            json.dump({"fixed_income_govt": {}, "real_estate_and_land": [], "planned_purchases": []}, f)
+
+        self.sym_path = os.path.join(self.tmp.name, "symbol_map.json")
+        with open(self.sym_path, "w", encoding="utf-8") as f:
+            json.dump({}, f)
+
+        self.fund_cache = os.path.join(self.tmp.name, "fund.json")
+        with open(self.fund_cache, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "BAJAJELEC": {
+                        "symbol": "BAJAJELEC",
+                        "pe": -1,
+                        "sector_pe": 35,
+                        "fii_dii_total_pct": 21.3,
+                        "fii_dii_qoq_pp": -0.9,
+                        "pct_from_52w_high": -46.0,
+                        "pct_vs_200dma": -20.2,
+                        "eps_negative": True,
+                    },
+                    "INFY": {
+                        "symbol": "INFY",
+                        "pe": 25.0,
+                        "sector_pe": 28.0,
+                        "fii_dii_total_pct": 52.0,
+                        "pct_from_52w_high": -8.0,
+                        "pct_vs_200dma": 5.0,
+                        "scr_roce_pct": 38.0,
+                        "scr_sales_cagr_5y": 12.0,
+                    },
+                },
+                f,
+            )
+
+        self.cfg = AdvisorConfig(
+            inbox_dir=self.inbox,
+            profile_path=self.profile_path,
+            assets_path=self.assets_path,
+            symbol_map_path=self.sym_path,
+            price_cache_path=os.path.join(self.tmp.name, "prices.json"),
+            fundamentals_cache_path=self.fund_cache,
+            mf_analytics_cache_path=os.path.join(self.tmp.name, "mf.json"),
+            verifications_cache_path=os.path.join(self.tmp.name, "verif.json"),
+            reports_dir=os.path.join(self.tmp.name, "reports"),
+        )
+        with open(self.cfg.verifications_cache_path, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "BAJAJELEC": {
+                        "ok": True,
+                        "symbol": "BAJAJELEC",
+                        "engine": "ollama:qwen3:latest",
+                        "tools_used": ["get_screener_quarterly_results"],
+                        "answer": "Classification: PERMANENT DETERIORATION.",
+                        "as_of": "2020-01-01 10:00",
+                    }
+                },
+                f,
+            )
+        self.server = create_server(host="127.0.0.1", port=0, cfg=self.cfg)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def _get(self, path: str) -> tuple[int, str]:
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}") as resp:
+            return resp.status, resp.read().decode("utf-8")
+
+    def test_three_pages_and_broker_action_hooks_render(self) -> None:
+        st1, page1 = self._get("/")
+        self.assertEqual(st1, 200)
+        self.assertIn("1. Portfolio Overview, Inbox &amp; Goal Plan", page1)
+        self.assertIn("1000000001_Eqportfolio.csv", page1)
+        self.assertIn("65% Aggressive Hybrid + 35% Corporate Bond/Debt", page1)
+
+        st2, page2 = self._get("/stocks")
+        self.assertEqual(st2, 200)
+        self.assertIn("2. Stocks &amp; ETFs Action Workbench", page2)
+        self.assertIn("https://kite.zerodha.com/connect/basket", page2)
+        self.assertIn("https://secure.icicidirect.com", page2)
+        self.assertIn("BAJAJELEC", page2)
+        self.assertIn("executeIciciOrder('BAJAJELEC', 'SELL', 92", page2)
+        self.assertIn("Pre-Exit AI Verification Prompts", page2)
+        self.assertIn('id="sig-modal"', page2)
+        self.assertIn('class="sig-pill', page2)
+        self.assertIn("explainSignal(", page2)
+
+        st3, page3 = self._get("/mutual-funds")
+        self.assertEqual(st3, 200)
+        self.assertIn("3. Mutual Funds, Switches &amp; Tax Playbook", page3)
+        self.assertIn("https://coin.zerodha.com/funds", page3)
+        self.assertIn("executeCoinAction", page3)
+
+        st4, page4 = self._get("/ai-audit")
+        self.assertEqual(st4, 200)
+        self.assertIn("4. Pre-Exit AI Verification Results (IPS [1.3.D])", page4)
+        self.assertIn("Given: <strong>2020-01-01 10:00</strong>", page4)
+        self.assertIn("more than 1 week old", page4)
+        self.assertIn("PERMANENT DETERIORATION", page4)
+
+        st_api, api_body = self._get("/api/portfolio")
+        self.assertEqual(st_api, 200)
+        parsed = json.loads(api_body)
+        self.assertEqual(len(parsed["inbox_files"]), 2)
+        self.assertFalse(parsed["stocks"]["empty"])
+
+    def test_multipart_inbox_upload_saves_valid_and_rejects_bad_ext(self) -> None:
+        new_fd = b"fd_id,bank,principal,interest_rate,maturity_date,auto_renew\nFD002,SBI,500000,7.0,2027-06-01,No\n"
+        ctype, body = _build_multipart_body(
+            "----WebKitFormBoundaryTest123",
+            [("files", "../../fixed_deposits.csv", new_fd)],
+        )
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/upload",
+            data=body,
+            headers={"Content-Type": ctype},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            payload = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["saved"], ["fixed_deposits.csv"])
+
+        # Uploaded FD replaces old FD amount cleanly on reload
+        _, page1 = self._get("/")
+        self.assertIn("Rs. 1,000,000", page1)  # 500k FD + 500k liquid cash
+
+        # Unsupported extension rejected with 400
+        ctype_bad, body_bad = _build_multipart_body(
+            "----WebKitFormBoundaryTestBad",
+            [("files", "malware.exe", b"MZ")],
+        )
+        req_bad = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/upload",
+            data=body_bad,
+            headers={"Content-Type": ctype_bad},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req_bad)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_parse_multipart_and_save_inbox_upload_guards(self) -> None:
+        ctype, body = _build_multipart_body("bnd99", [("files", "test_Eqportfolio.csv", b"a,b\n1,2\n")])
+        files = parse_multipart_files(ctype, body)
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0][0], "test_Eqportfolio.csv")
+
+        with self.assertRaises(ValueError):
+            save_inbox_upload(self.inbox, "script.sh", b"echo hi")
+
+    def test_csv_templates_and_other_investments_upload_ingestion(self) -> None:
+        st_fd, fd_csv = self._get("/api/template/fixed_deposits.csv")
+        self.assertEqual(st_fd, 200)
+        self.assertIn("fd_id,holder,bank,principal,interest_rate", fd_csv)
+
+        st_oi, oi_csv = self._get("/api/template/other_investments.csv")
+        self.assertEqual(st_oi, 200)
+        self.assertIn("investment_id,holder,category,name,invested_amount,current_value", oi_csv)
+
+        # Upload other_investments.csv for Wife PPF + Daughter SSY + SGB
+        uploaded_oi = (
+            b"investment_id,holder,category,name,invested_amount,current_value,annual_contrib,monthly_contrib,interest_rate,maturity_date,notes\n"
+            b"INV1,Spouse,PPF,HDFC PPF Wife,300000,350000,150000,0,7.10,2036-03-31,Wife PPF\n"
+            b"INV2,Child_3,SSY,Sukanya SSY,100000,120000,50000,0,8.20,2041-03-31,Daughter SSY\n"
+        )
+        ctype, body = _build_multipart_body(
+            "----BoundaryOI",
+            [("files", "other_investments.csv", uploaded_oi)],
+        )
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/upload",
+            data=body,
+            headers={"Content-Type": ctype},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+
+        _, api_raw = self._get("/api/portfolio")
+        api = json.loads(api_raw)
+        self.assertAlmostEqual(api["summary"]["govt_total"], 470000.0, places=2)
+
+        _, page1 = self._get("/")
+        self.assertIn("HDFC PPF Wife", page1)
+        self.assertIn("Sukanya SSY", page1)
+
+    def test_settings_page_and_config_update(self):
+        status, settings_html = self._get("/settings")
+        self.assertEqual(status, 200)
+        self.assertIn("Profile &amp; Goals Setup", settings_html)
+
+        with open(self.profile_path, "r", encoding="utf-8") as f:
+            prof = json.load(f)
+        prof["investor"]["monthly_surplus"] = 175000
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/config",
+            data=json.dumps({"profile": prof}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req) as resp:
+            self.assertEqual(resp.status, 200)
+            body = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body["ok"])
+
+        _, api_raw = self._get("/api/portfolio")
+        api = json.loads(api_raw)
+        self.assertEqual(api["config"]["profile"]["investor"]["monthly_surplus"], 175000)
+
+        bad_prof = json.loads(json.dumps(prof))
+        bad_prof["investor"]["dob"] = "invalid-date"
+        bad_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/config",
+            data=json.dumps({"profile": bad_prof}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(bad_req)
+        self.assertEqual(ctx.exception.code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

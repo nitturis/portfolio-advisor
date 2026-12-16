@@ -1,0 +1,2127 @@
+"""HTML renderers for the 3-page local Portfolio & Goal Advisor web application."""
+
+import html
+import json
+
+
+def _e(val: object) -> str:
+    return html.escape(str(val if val is not None else ""), quote=True)
+
+
+def _inr(val: float | int, signed: bool = False) -> str:
+    v = float(val or 0.0)
+    if signed:
+        return f"Rs. {v:+,.0f}"
+    return f"Rs. {v:,.0f}"
+
+
+def _badge_for_action(action_kind: str, label: str) -> str:
+    cls_map = {
+        "SELL": "badge-sell",
+        "TRIM": "badge-trim",
+        "INVEST": "badge-invest",
+        "HOLD": "badge-hold",
+    }
+    cls = cls_map.get(action_kind, "badge-neutral")
+    return f'<span class="badge {cls}">{_e(label)}</span>'
+
+
+def _badge_for_verdict(verdict: str, symbol: str = "", summary: str = "") -> str:
+    u = str(verdict).upper()
+    if "OUTPERFORMER" in u or "STRONG" in u or "KEEP" in u or "QUALITY DIP" in u:
+        cls = "badge-hold"
+    elif "UNDERPERFORMER" in u or "WATCH" in u or "WEAK" in u or "HARVEST" in u or "PRUNE" in u:
+        cls = "badge-sell"
+    elif "REVIEW" in u or "TRIM" in u or "NEUTRAL" in u:
+        cls = "badge-trim"
+    else:
+        cls = "badge-neutral"
+    if symbol:
+        return (
+            f'<button type="button" class="badge {cls} badge-btn" '
+            f'title="Click to see how { _e(verdict) } was scored" '
+            f'onclick="explainSignal({_e(json.dumps(symbol))}, {_e(json.dumps(verdict))}, {_e(json.dumps(summary))}, {_e(json.dumps(verdict))})">'
+            f'{_e(verdict)} ⓘ</button>'
+        )
+    return f'<span class="badge {cls}">{_e(verdict)}</span>'
+
+
+def _render_signal_pills(symbol: str, verdict: str, summary: str) -> str:
+    """Split `|`-delimited stock signal summary into interactive clickable explainer pills."""
+    raw = str(summary or "").strip()
+    if not raw:
+        return '<span class="muted">-</span>'
+    parts = [p.strip() for p in raw.split("|") if p.strip()]
+    pills = []
+    for tok in parts:
+        u = tok.upper()
+        cls = "sig-pill"
+        if any(k in u for k in ("NEGEPS", "RICH P/E", "(-", "<200DMA -1", "<200DMA -2", "<200DMA -3", "52W -3", "52W -4", "52W -5")):
+            cls += " sig-pill-warn"
+        elif any(k in u for k in ("<=SEC", ">200DMA", "(+", "FCF +")):
+            cls += " sig-pill-good"
+        pills.append(
+            f'<button type="button" class="{cls}" title="Click to explain: {_e(tok)}" '
+            f'onclick="explainSignal({_e(json.dumps(symbol))}, {_e(json.dumps(verdict))}, {_e(json.dumps(raw))}, {_e(json.dumps(tok))})">'
+            f'{_e(tok)}</button>'
+        )
+    return f'<div class="sig-pills">{"".join(pills)}</div>'
+
+
+def _broker_action_buttons(
+    broker: str,
+    symbol: str,
+    txn_type: str,
+    qty: int,
+    price: float,
+    label: str = "",
+) -> str:
+    """Render direct Zerodha Kite or ICICI Direct execution controls for a stock row."""
+    clean_sym = _e(symbol)
+    clean_txn = "BUY" if txn_type.upper() == "BUY" else "SELL"
+    qty_i = max(1, int(qty))
+    is_zerodha = "zerodha" in broker.lower()
+
+    if is_zerodha:
+        btn_cls = "btn-kite-buy" if clean_txn == "BUY" else "btn-kite-sell"
+        btn_txt = label or f"Kite {clean_txn} {qty_i}"
+        return (
+            f'<div class="action-btns">'
+            f'<button type="button" class="btn-xs {btn_cls}" '
+            f'onclick="executeKiteOrder(\'{clean_sym}\', \'{clean_txn}\', {qty_i}, {price:.2f})">'
+            f'{_e(btn_txt)}</button>'
+            f'<label class="basket-chk" title="Add to multi-stock Zerodha Kite basket">'
+            f'<input type="checkbox" class="kite-basket-cb" '
+            f'data-symbol="{clean_sym}" data-txn="{clean_txn}" data-qty="{qty_i}" data-price="{price:.2f}"> '
+            f'Basket</label>'
+            f'</div>'
+        )
+
+    btn_cls = "btn-icici-buy" if clean_txn == "BUY" else "btn-icici-sell"
+    btn_txt = label or f"ICICI {clean_txn} {qty_i}"
+    return (
+        f'<div class="action-btns">'
+        f'<button type="button" class="btn-xs {btn_cls}" '
+        f'onclick="executeIciciOrder(\'{clean_sym}\', \'{clean_txn}\', {qty_i}, {price:.2f})">'
+        f'{_e(btn_txt)}</button>'
+        f'</div>'
+    )
+
+
+_BASE_CSS = """
+:root {
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --muted: #64748b;
+  --accent: #2563eb;
+  --accent-soft: #eff6ff;
+  --green: #047857;
+  --green-soft: #ecfdf5;
+  --red: #b91c1c;
+  --red-soft: #fef2f2;
+  --amber: #b45309;
+  --amber-soft: #fffbeb;
+  --kite: #ff5722;
+  --icici: #9a3412;
+  --coin: #387ed1;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: #0f172a;
+  color: #f8fafc;
+  border-bottom: 1px solid #1e293b;
+}
+.topbar-inner {
+  max-width: 1420px;
+  margin: 0 auto;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 58px;
+  flex-wrap: wrap;
+}
+.brand {
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.01em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #1e293b;
+  color: #93c5fd;
+}
+.nav {
+  display: flex;
+  gap: 6px;
+}
+.nav a {
+  color: #cbd5e1;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-radius: 8px;
+  transition: background 0.15s, color 0.15s;
+}
+.nav a:hover { background: #1e293b; color: #ffffff; }
+.nav a.active { background: var(--accent); color: #ffffff; }
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+.btn-primary { background: var(--accent); color: #ffffff; }
+.btn-primary:hover { background: #1d4ed8; }
+.btn-outline { background: var(--surface); color: var(--text); border-color: var(--border); }
+.btn-outline:hover { background: #f8fafc; }
+.btn-dark { background: #1e293b; color: #f8fafc; border-color: #334155; }
+.btn-dark:hover { background: #334155; }
+.btn:disabled { opacity: 0.6; cursor: wait; }
+
+.container {
+  max-width: 1420px;
+  margin: 0 auto;
+  padding: 22px 20px 56px;
+}
+.page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.page-title { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+.page-sub { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+.kpi-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 15px 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.kpi-label { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.kpi-val { font-size: 22px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.kpi-note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(430px, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+  margin-bottom: 18px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.card-title { margin: 0; font-size: 16px; font-weight: 700; }
+.card-sub { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--surface); }
+th {
+  text-align: left;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #f1f5f9;
+  vertical-align: top;
+}
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: #fafcff; }
+.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pos { color: var(--green); font-weight: 600; }
+.neg { color: var(--red); font-weight: 600; }
+.muted { color: var(--muted); font-size: 12px; }
+.sig { font-size: 11.5px; color: #334155; max-width: 340px; line-height: 1.4; }
+
+.badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.badge-sell { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
+.badge-trim { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
+.badge-invest { background: var(--accent-soft); color: var(--accent); border: 1px solid #bfdbfe; }
+.badge-hold { background: var(--green-soft); color: var(--green); border: 1px solid #a7f3d0; }
+.badge-neutral { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+
+.alert-list { display: flex; flex-direction: column; gap: 9px; }
+.alert-item {
+  padding: 10px 13px;
+  border-radius: 9px;
+  border-left: 4px solid var(--accent);
+  background: var(--accent-soft);
+  font-size: 13px;
+}
+.alert-warn { border-left-color: var(--amber); background: var(--amber-soft); }
+.alert-crit { border-left-color: var(--red); background: var(--red-soft); }
+.alert-ok { border-left-color: var(--green); background: var(--green-soft); }
+
+.alloc-bar-bg {
+  width: 100%;
+  height: 8px;
+  background: #e2e8f0;
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 5px;
+}
+.alloc-bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+.pill-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.filter-pill {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #334155;
+}
+.filter-pill.active { background: #0f172a; color: #ffffff; border-color: #0f172a; }
+.input-sm {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  min-width: 170px;
+}
+
+.action-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.btn-xs {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.btn-kite-sell { background: #fff1ed; color: #c2410c; border-color: #fed7aa; }
+.btn-kite-sell:hover { background: #ff5722; color: #ffffff; }
+.btn-kite-buy { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.btn-kite-buy:hover { background: #059669; color: #ffffff; }
+.btn-icici-sell { background: #fef2f2; color: #9a3412; border-color: #fecaca; }
+.btn-icici-sell:hover { background: #9a3412; color: #ffffff; }
+.btn-icici-buy { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.btn-icici-buy:hover { background: #1d4ed8; color: #ffffff; }
+.btn-coin { background: #eef6ff; color: #1d4ed8; border-color: #bfdbfe; }
+.btn-coin:hover { background: var(--coin); color: #ffffff; }
+.btn-copy { background: #f8fafc; color: #334155; border-color: #cbd5e1; }
+.btn-copy:hover { background: #e2e8f0; }
+
+.basket-chk { font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.broker-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 12px;
+  margin-bottom: 16px;
+}
+
+.upload-zone {
+  border: 1.5px dashed #94a3b8;
+  border-radius: 10px;
+  padding: 14px;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  background: #0f172a;
+  color: #f8fafc;
+  padding: 11px 16px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.25);
+  display: none;
+  z-index: 100;
+  max-width: 440px;
+}
+.toast.show { display: block; }
+.badge-btn { cursor: pointer; font-family: inherit; }
+.badge-btn:hover { filter: brightness(0.95); }
+.sig-pills { display: flex; flex-wrap: wrap; gap: 4px; max-width: 380px; }
+.sig-pill {
+  background: #f1f5f9;
+  color: #1e293b;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.sig-pill:hover { background: #e2e8f0; border-color: #94a3b8; }
+.sig-pill-good { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+.sig-pill-good:hover { background: #d1fae5; }
+.sig-pill-warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
+.sig-pill-warn:hover { background: #fef3c7; }
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 200;
+}
+.modal-backdrop.open { display: flex; }
+.modal-card {
+  background: var(--surface);
+  border-radius: 14px;
+  max-width: 680px;
+  width: 100%;
+  max-height: 85vh;
+  overflow-y: auto;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
+  border: 1px solid var(--border);
+}
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.modal-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+.sig-explain-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+}
+.sig-explain-box.focused { border-color: var(--accent); background: var(--accent-soft); }
+"""
+
+_COMMON_JS = r"""
+function showToast(msg, ms = 3800) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+async function copyText(txt, toastMsg) {
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast(toastMsg || ('Copied: ' + txt));
+  } catch (err) {
+    showToast('Ready: ' + txt);
+  }
+}
+
+async function refreshLiveMarket() {
+  const btn = document.getElementById('btn-refresh-live');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Refreshing AMFI + Yahoo + NSE + Screener...';
+  }
+  showToast('Fetching live NAVs, prices, NSE P/E, FII/DII, and Screener YoY...', 15000);
+  try {
+    const res = await fetch('/api/refresh', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Refresh failed');
+    showToast('Refreshed! Reloading page with live market data...');
+    setTimeout(() => window.location.reload(), 600);
+  } catch (err) {
+    showToast('Refresh error: ' + err.message, 6000);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Refresh Live Prices & YoY';
+    }
+  }
+}
+
+function submitKiteBasketPayload(orders) {
+  const keyInput = document.getElementById('kite-api-key');
+  const apiKey = (keyInput ? keyInput.value : (localStorage.getItem('kite_api_key') || '')).trim();
+  if (apiKey) {
+    localStorage.setItem('kite_api_key', apiKey);
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = 'https://kite.zerodha.com/connect/basket';
+    form.target = '_blank';
+    const fKey = document.createElement('input');
+    fKey.type = 'hidden';
+    fKey.name = 'api_key';
+    fKey.value = apiKey;
+    const fData = document.createElement('input');
+    fData.type = 'hidden';
+    fData.name = 'data';
+    fData.value = JSON.stringify(orders);
+    form.appendChild(fKey);
+    form.appendChild(fData);
+    document.body.appendChild(form);
+    form.submit();
+    document.body.removeChild(form);
+    showToast('Sent ' + orders.length + ' order(s) to Zerodha Kite Basket.');
+    return true;
+  }
+  return false;
+}
+
+function executeKiteOrder(symbol, txnType, qty, price) {
+  const order = [{
+    variety: 'regular',
+    exchange: 'NSE',
+    tradingsymbol: symbol,
+    transaction_type: txnType,
+    quantity: qty,
+    order_type: 'MARKET',
+    product: 'CNC'
+  }];
+  if (submitKiteBasketPayload(order)) return;
+  const ticket = `NSE:${symbol} | ${txnType} ${qty} shares | MARKET | CNC (LTP ~Rs. ${price})`;
+  copyText(ticket, 'Copied Kite ticket & opening Zerodha Kite: ' + ticket);
+  const url = txnType === 'SELL' ? 'https://kite.zerodha.com/holdings' : 'https://kite.zerodha.com/orders';
+  window.open(url, '_blank', 'noopener');
+}
+
+function executeIciciOrder(symbol, txnType, qty, price) {
+  const ticket = `ICICI Direct | NSE:${symbol} | ${txnType} ${qty} shares | Delivery (LTP ~Rs. ${price})`;
+  copyText(ticket, 'Copied ICICI order ticket & opening ICICI Direct: ' + ticket);
+  window.open('https://secure.icicidirect.com', '_blank', 'noopener');
+}
+
+function executeCoinAction(schemeName, actionNote) {
+  copyText(schemeName, 'Copied scheme & opening Zerodha Coin: ' + actionNote);
+  window.open('https://coin.zerodha.com/funds', '_blank', 'noopener');
+}
+
+function executeIciciMfSwitch(schemeName, unitsStr) {
+  const note = `SWITCH ${unitsStr} units | ${schemeName} -> Direct Plan Growth`;
+  copyText(note, 'Copied MF Switch instruction & opening ICICI Direct: ' + note);
+  window.open('https://secure.icicidirect.com', '_blank', 'noopener');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const keyInput = document.getElementById('kite-api-key');
+  if (keyInput) {
+    keyInput.value = localStorage.getItem('kite_api_key') || '';
+    keyInput.addEventListener('change', () => {
+      localStorage.setItem('kite_api_key', keyInput.value.trim());
+      showToast('Saved Kite API key in browser storage.');
+    });
+  }
+});
+
+function closeSignalModal() {
+  const el = document.getElementById('sig-modal');
+  if (el) el.classList.remove('open');
+}
+
+function _describeSignalToken(tok) {
+  const t = String(tok || '').trim();
+  const u = t.toUpperCase();
+  if (u === 'STRONG' || u.includes('QUALITY DIP') || u.includes('CONSOLIDATE')) {
+    return {
+      title: t,
+      impact: 'Overall Score >= +2 (Strong Fundamental + Flow Backing)',
+      meaning: 'Passed multi-factor Quality + Valuation + Institutional check. Do not panic-sell in a dip; wait for >200DMA recovery if temporarily below trendline.',
+    };
+  }
+  if (u.includes('WATCH') || u.includes('WEAK') || u.includes('HARVEST') || u.includes('PRUNE')) {
+    return {
+      title: t,
+      impact: 'Overall Score <= 0 (Weak Fundamentals / Earnings / Flows)',
+      meaning: 'Too many negatives (negative EPS, low ROCE/growth, negative FCF + CFO, or institutional outflow). Candidate to harvest tax loss or prune clutter.',
+    };
+  }
+  if (u.includes('NEUTRAL') || u.includes('REVIEW') || u.includes('TRIM')) {
+    return {
+      title: t,
+      impact: 'Overall Score = +1 (Mixed)',
+      meaning: 'Neither cleanly strong nor broken. Review quarterly KPIs or consider a 50% trim rather than an emotional full exit.',
+    };
+  }
+  if (u.startsWith('NEGEPS')) {
+    return {
+      title: 'Negative Trailing EPS (-2 pts)',
+      impact: '-2 Score Penalty',
+      meaning: 'Company posted negative trailing 12-month earnings (net loss). High risk of capital trap unless clearly turning profitable.',
+    };
+  }
+  if (u.startsWith('RICH P/E')) {
+    return {
+      title: t + ' (Expensive Valuation)',
+      impact: '-1 Score Penalty (P/E > 65 or > 1.8x Sector P/E)',
+      meaning: 'Valuation is stretched vs. peers/history. When combined with price near 52W peak and >= Rs. 15k profit, triggers 25% PART-TRIM profit-booking.',
+    };
+  }
+  if (u.includes('<=SEC')) {
+    return {
+      title: t + ' (Fair / Attractive Valuation)',
+      impact: '+1 Score Bonus (Stock P/E <= 1.15x Sector P/E)',
+      meaning: 'Stock trades at or within 15% of its NSE industry P/E median (not overvalued vs. peers). Example: 23.4 <= 22.1 * 1.15 (= 25.4).',
+    };
+  }
+  if (u.startsWith('P/E ')) {
+    return {
+      title: t + ' (Moderate Valuation)',
+      impact: '0 Score (Between 1.15x and 1.8x Sector P/E)',
+      meaning: 'Trades at a mild premium to sector P/E, not extreme enough to penalize.',
+    };
+  }
+  if (u.startsWith('FII+DII')) {
+    const plusMatch = t.match(/\(\+([0-9.]+)pp\)/);
+    const minusMatch = t.match(/\((-([0-9.]+))pp\)/);
+    let impact = 'Institutions >= 15% (+1 pt) · QoQ Neutral';
+    let meaning = 'Combined Foreign (FII) + Domestic (DII/MF) ownership from NSE XBRL shareholding filings. >= 15% shows solid institutional sponsorship.';
+    if (plusMatch) {
+      impact = 'Institutions >= 15% (+1) & Accumulating (+' + plusMatch[1] + ' percentage points QoQ, +1)';
+      meaning = 'Smart money (FIIs + MFs) increased their stake vs. the prior quarter — confirms institutional accumulation.';
+    } else if (minusMatch) {
+      impact = 'Institutional Outflow (' + minusMatch[1] + ' percentage points QoQ, -1)';
+      meaning = 'FII+DII trimmed ownership compared to the previous quarter.';
+    }
+    return { title: t + ' (Institutional Ownership)', impact, meaning };
+  }
+  if (u.startsWith('ROCE ')) {
+    const m = t.match(/ROCE\s+(-?[0-9.]+)%/i);
+    const val = m ? parseFloat(m[1]) : null;
+    let impact = '0 Score (10% <= ROCE < 15%)';
+    if (val !== null && val >= 15) impact = '+1 Score (High Capital Efficiency >= 15%)';
+    else if (val !== null && val < 10) impact = '-1 Score (Low Capital Efficiency < 10%)';
+    return {
+      title: t + ' (Return on Capital Employed - Screener)',
+      impact,
+      meaning: 'Pre-tax operating return earned on total debt + equity. Coffee Can benchmark is >= 15% (10-14.9% is decent/cyclical; < 10% destroys capital vs. FD/debt cost).',
+    };
+  }
+  if (u.startsWith('ROE ')) {
+    const m = t.match(/ROE\s+(-?[0-9.]+)%/i);
+    const val = m ? parseFloat(m[1]) : null;
+    let impact = '0 Score (8% <= ROE < 13%, Bank/NBFC Track)';
+    if (val !== null && val >= 13) impact = '+1 Score (Bank/NBFC ROE >= 13%)';
+    else if (val !== null && val < 8) impact = '-1 Score (Bank/NBFC ROE < 8%)';
+    return {
+      title: t + ' (Return on Equity - Bank/NBFC Track)',
+      impact,
+      meaning: 'Banks/NBFCs are exempt from ROCE & D/E (since customer deposits count as debt) and evaluated on ROE (>= 13% good) and 5Y Profit CAGR.',
+    };
+  }
+  if (u.startsWith('S5Y ')) {
+    const m = t.match(/S5Y\s+(-?[0-9.]+)%/i);
+    const val = m ? parseFloat(m[1]) : null;
+    let impact = '0 Score (5% to 11.9% CAGR)';
+    if (val !== null && val >= 12) impact = '+1 Score (Strong Top-Line Compounding >= 12% CAGR)';
+    else if (val !== null && val < 5) impact = 'Check Profit CAGR (-1 if both Sales & Profit < 5%)';
+    return {
+      title: t + ' (5-Year Sales Growth CAGR)',
+      impact,
+      meaning: 'Compounded annual revenue growth over 5 years on Screener. >= 10–12% confirms real market demand and business expansion.',
+    };
+  }
+  if (u.startsWith('5Y P ')) {
+    const m = t.match(/5Y P\s+(-?[0-9.]+)%/i);
+    const val = m ? parseFloat(m[1]) : null;
+    return {
+      title: t + ' (5-Year Profit CAGR - Bank/NBFC)',
+      impact: (val !== null && val >= 12) ? '+1 Score (Profit CAGR >= 12%)' : '0 Score (< 12% Profit CAGR)',
+      meaning: 'Compounded 5-year net profit growth used for financial lenders.',
+    };
+  }
+  if (u.startsWith('FCF ')) {
+    const isPos = t.includes('+');
+    return {
+      title: t + ' (Trailing Free Cash Flow = CFO - Capex)',
+      impact: isPos ? '+1 Score if CFO > 0 for 5 consecutive years' : '-1 Score only if CFO was also negative in >= 2 of last 5 years',
+      meaning: isPos
+        ? 'Business generates surplus cash after capital expenditure — self-funding growth without debt.'
+        : 'Operating cash flow minus capex was negative in the latest year (common during heavy expansion/capex cycles or in Auto/Infra companies with captive financing arms like Ashok Leyland / Tata Motors). Verify Screener Cash Flow table to ensure multi-year CFO stays positive.',
+    };
+  }
+  if (u.startsWith('52W ')) {
+    const m = t.match(/52W\s+(-?[0-9.]+)%/i);
+    const val = m ? parseFloat(m[1]) : null;
+    return {
+      title: t + ' (Drawdown from 52-Week High)',
+      impact: (val !== null && val <= -35) ? '-1 Score (Deep Drawdown <= -35%)' : '0 Score (Above -35% Cutoff)',
+      meaning: 'Current price distance below its 52-week NSE high. Deep >35% drops signal either cyclical sector weakness or structural derating.',
+    };
+  }
+  if (u.includes('200DMA')) {
+    const isAbove = t.startsWith('>');
+    const m = t.match(/(-?[0-9.]+)%/);
+    const val = m ? parseFloat(m[1]) : 0;
+    return {
+      title: t + ' (Price vs. 200-Day Moving Average)',
+      impact: isAbove ? '+1 Score (In Uptrend >= 200-DMA)' : (val <= -10 ? '-1 Score (Downtrend <= -10% below 200-DMA)' : '0 Score (Mildly below 200-DMA)'),
+      meaning: isAbove
+        ? 'Stock trades above its 200-day moving average — institutional uptrend intact.'
+        : 'Stock trades below its 200-day average (long-term trendline). Quality dips (<200DMA) should be HELD (not panic-sold), but pause averaging down until price stabilizes or reclaims 200-DMA.',
+    };
+  }
+  return {
+    title: t,
+    impact: 'Signal Attribute',
+    meaning: 'Quantitative screening signal from NSE/Yahoo/Screener.',
+  };
+}
+
+function explainSignal(symbol, verdict, fullSummary, clickedToken) {
+  const modal = document.getElementById('sig-modal');
+  const titleEl = document.getElementById('sig-modal-title');
+  const bodyEl = document.getElementById('sig-modal-body');
+  if (!modal || !titleEl || !bodyEl) return;
+  titleEl.textContent = symbol + ' · ' + verdict + ' Signal Breakdown';
+
+  const parts = String(fullSummary || '').split('|').map(s => s.trim()).filter(Boolean);
+  const allTokens = [verdict, ...parts.filter(p => p !== verdict)];
+  const cards = allTokens.map(tok => {
+    const info = _describeSignalToken(tok);
+    const isFocused = tok === clickedToken;
+    return `<div class="sig-explain-box ${isFocused ? 'focused' : ''}">` +
+      `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">` +
+      `<strong>${_escHtml(info.title)}</strong>` +
+      `<span class="badge ${isFocused ? 'badge-invest' : 'badge-neutral'}">${_escHtml(info.impact)}</span>` +
+      `</div>` +
+      `<div style="font-size:12.5px;color:#334155;margin-top:5px">${_escHtml(info.meaning)}</div>` +
+      `</div>`;
+  }).join('');
+
+  bodyEl.innerHTML =
+    `<div class="muted">Scoring model combines Valuation (P/E vs Sector), Smart Money (FII+DII, Promoters, Delivery), Screener YoY Endurance (ROCE/ROE, 5Y Sales, FCF), and Trend (52W drawdown &amp; 200-DMA).</div>` +
+    cards;
+  modal.classList.add('open');
+}
+
+function _escHtml(s) {
+  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSignalModal(); });
+"""
+
+
+def _render_shell(title: str, active_nav: str, ref_date: str, body_html: str, extra_js: str = "") -> str:
+    nav_items = [
+        ("overview", "/", "1. Overview & Goals"),
+        ("stocks", "/stocks", "2. Stocks & ETFs"),
+        ("mf", "/mutual-funds", "3. Mutual Funds & Tax"),
+        ("ai", "/ai-audit", "4. AI Exit Audit (1.3.D)"),
+        ("settings", "/settings", "5. Profile & Goals Setup"),
+    ]
+    nav_html = "".join(
+        f'<a href="{href}" class="{"active" if key == active_nav else ""}">{_e(label)}</a>'
+        for key, href, label in nav_items
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{_e(title)} · Portfolio Advisor</title>
+  <style>{_BASE_CSS}</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span>Portfolio &amp; Goal Advisor</span>
+        <span class="brand-pill">{_e(ref_date)}</span>
+      </div>
+      <nav class="nav">{nav_html}</nav>
+      <div class="topbar-actions">
+        <button id="btn-refresh-live" type="button" class="btn btn-primary" onclick="refreshLiveMarket()">
+          Refresh Live Prices &amp; YoY
+        </button>
+      </div>
+    </div>
+  </header>
+  <main class="container">
+    {body_html}
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div id="sig-modal" class="modal-backdrop" onclick="if (event.target === this) closeSignalModal()">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="sig-modal-title">
+      <div class="modal-head">
+        <strong id="sig-modal-title">Signal Breakdown</strong>
+        <button type="button" class="btn-xs btn-copy" onclick="closeSignalModal()">Close ×</button>
+      </div>
+      <div id="sig-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+  <script>{_COMMON_JS}\n{extra_js}</script>
+</body>
+</html>"""
+
+
+def render_overview_page(data: dict) -> str:
+    """Page 1: Consolidated Net Worth, Inbox Uploader, Alerts, Allocation & Goal SIPs."""
+    s = data["summary"]
+    inbox_files = data.get("inbox_files", [])
+
+    # Inbox files strip
+    inbox_rows = "".join(
+        f'<tr><td><strong>{_e(f["name"])}</strong></td>'
+        f'<td>{_e(f["kind"])}</td>'
+        f'<td class="num">{f["size_kb"]:.1f} KB</td>'
+        f'<td class="muted">{_e(f["modified"])}</td></tr>'
+        for f in inbox_files
+    ) or '<tr><td colspan="4" class="muted">No files found in data/inbox/. Upload CSV/XLS/XLSX exports above.</td></tr>'
+
+    # Broker split cards inside Net Worth
+    broker_rows = "".join(
+        f'<tr><td>&nbsp;&nbsp;↳ {_e(b["broker"])}</td>'
+        f'<td class="num"><strong>{_inr(b["val"])}</strong></td>'
+        f'<td>{_e(b["tax_bucket"])} ({b["positions"]} pos · P&amp;L <span class="{"pos" if b["pnl"] >= 0 else "neg"}">{_inr(b["pnl"], True)}</span>)</td></tr>'
+        for b in s["broker_breakdown"]
+    )
+
+    alloc_rows = "".join(
+        f'<tr><td><strong>{_e(a["bucket"])}</strong></td>'
+        f'<td class="num">{_inr(a["val"])}</td>'
+        f'<td class="num" style="width:140px">'
+        f'<div>{a["pct"]:.1f}%</div>'
+        f'<div class="alloc-bar-bg"><div class="alloc-bar-fill" style="width:{min(100.0, a["pct"]):.1f}%"></div></div>'
+        f'</td></tr>'
+        for a in s["asset_allocation"]
+    )
+
+    def _alert_class(txt: str) -> str:
+        u = txt.upper()
+        if "MATURITY" in u or "ILLIQUIDITY" in u or "CONCENTRATION" in u:
+            return "alert-crit"
+        if "IDLE" in u or "COMMISSION" in u or "REBALANCE" in u or "GAP" in u:
+            return "alert-warn"
+        if "NORMAL" in u:
+            return "alert-ok"
+        return ""
+
+    alerts_html = "".join(
+        f'<div class="alert-item {_alert_class(a)}">{_e(a)}</div>'
+        for a in s["alerts"]
+    )
+
+    goal_rows = "".join(
+        f'<tr>'
+        f'<td><strong>{_e(r["label"])}</strong><div class="muted">{_e(r["target_year"])} ({r["yrs"]:.0f} yrs left)</div></td>'
+        f'<td>{_badge_for_action("HOLD" if "Funded" in r["status"] else "TRIM", r["status"])}</td>'
+        f'<td class="num"><strong>{_inr(r["alloc_sip"])}/mo</strong></td>'
+        f'<td class="num">{_inr(r["req_sip"])}/mo</td>'
+        f'<td>{_e(r["mix_label"])}</td>'
+        f'</tr>'
+        for r in s["allocations"]
+    )
+
+    h = s["hygiene"] or {}
+    ys = s["yearly_summary"] or {}
+    eq_diff = s["actual_eq_pct"] - s["target_eq_pct"]
+    eq_note = f"+{eq_diff:.1f}% overweight" if eq_diff > 0 else f"{eq_diff:.1f}% vs target"
+
+    gap_banner = ""
+    if s["total_req_sip"] > s["surplus"]:
+        gap_banner = (
+            f'<div class="alert-item alert-warn" style="margin-bottom:12px">'
+            f'<strong>Funding Gap Alert:</strong> Required SIP ({_inr(s["total_req_sip"])}/mo) exceeds '
+            f'monthly surplus ({_inr(s["surplus"])}/mo) by <strong>{_inr(s["total_req_sip"] - s["surplus"])}/mo</strong>. Prioritized by goal rank.'
+            f'</div>'
+        )
+
+    fd_rows_html = "".join(
+        f'<tr><td><strong>{_e(r["fd_id"])}</strong></td><td>{_e(r["holder"])}</td><td>FD ({_e(r["bank"])})</td>'
+        f'<td class="num">{_inr(r["principal"])}</td><td class="num">{r["interest_rate"]:.2f}%</td>'
+        f'<td>{_e(r["maturity_date"])}</td><td class="muted">{_e(r["purpose"])}</td></tr>'
+        for r in s.get("fds_rows", [])
+    )
+    oi_rows_html = "".join(
+        f'<tr><td><strong>{_e(r["investment_id"] or r["category"])}</strong></td><td>{_e(r["holder"])}</td>'
+        f'<td>{_e(r["category"])} · {_e(r["name"])}</td>'
+        f'<td class="num">{_inr(r["current_value"])}</td><td class="num">{r["interest_rate"]:.2f}%</td>'
+        f'<td>{_e(r["maturity_date"] or "-")}</td><td class="muted">{_e(r["notes"])}</td></tr>'
+        for r in s.get("other_investments_rows", [])
+    )
+    fd_other_card = ""
+    if fd_rows_html or oi_rows_html:
+        fd_other_card = f"""
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Fixed Deposits &amp; Other Non-Broker Investments (Self / Spouse / Kids)</h2>
+              <p class="card-sub">Loaded from <code>fixed_deposits.csv</code> and <code>other_investments.csv</code> in <code>data/inbox/</code></p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>ID</th><th>Holder PAN</th><th>Instrument</th><th class="num">Amount / Value</th><th class="num">Rate %</th><th>Maturity</th><th>Notes / Purpose</th></tr></thead>
+              <tbody>{fd_rows_html}{oi_rows_html}</tbody>
+            </table>
+          </div>
+        </section>
+        """
+
+    ledger_card = ""
+    if s.get("ledger_summary"):
+        ls = s["ledger_summary"]
+        sip_chips = ", ".join(ls.get("sip_stocks", [])) or "None"
+        charges_tot = float(ls.get("total_txn_charges", 0.0)) + float(ls.get("total_stamp_duty", 0.0))
+        ledger_card = f"""
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">ICICI Direct Equity Transaction Ledger &amp; FIFO Tax Audit</h2>
+              <p class="card-sub">{ls.get('total_txns', 0)} trades ({ls.get('buy_txns', 0)} Buys / {ls.get('sell_txns', 0)} Sells · {_e(ls.get('min_date', ''))} to {_e(ls.get('max_date', ''))} · {ls.get('matched_holdings', 0)} matched open holdings)</p>
+            </div>
+          </div>
+          <div class="kpi-grid" style="margin-bottom:0">
+            <div class="kpi-card">
+              <div class="kpi-label">{_e(ls.get('fy_label', 'Current FY'))} Realized LTCG</div>
+              <div class="kpi-val {'pos' if ls.get('fy_realized_ltcg', 0) >= 0 else 'neg'}">{_inr(ls.get('fy_realized_ltcg', 0), True)}</div>
+              <div class="kpi-note">{ls.get('fy_sell_count', 0)} sell fills this FY</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">{_e(ls.get('fy_label', 'Current FY'))} Realized STCG</div>
+              <div class="kpi-val {'pos' if ls.get('fy_realized_stcg', 0) >= 0 else 'neg'}">{_inr(ls.get('fy_realized_stcg', 0), True)}</div>
+              <div class="kpi-note">FIFO holding &lt; 365 days</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Cumulative Brokerage</div>
+              <div class="kpi-val">{_inr(ls.get('total_brokerage', 0))}</div>
+              <div class="kpi-note">+{_inr(charges_tot)} charges &amp; stamp duty</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">Active ICICI Stock SIPs</div>
+              <div class="kpi-val">{len(ls.get('sip_stocks', []))}</div>
+              <div class="kpi-note">{_e(sip_chips)}</div>
+            </div>
+          </div>
+        </section>
+        """
+
+    body = f"""
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">1. Portfolio Overview, Inbox &amp; Goal Plan</h1>
+        <p class="page-sub">Investor Age: {s['age']:.1f} yrs (Retire @ {s['ret_age']}) · Valuation Basis: {_e(s['val_basis'])}</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a href="/stocks" class="btn btn-outline">Go to Stocks Workbench →</a>
+        <a href="/mutual-funds" class="btn btn-outline">Go to MF &amp; Tax Plan →</a>
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Today's Data &amp; /inbox Uploader</h2>
+          <p class="card-sub">Reads <code>data/inbox/</code> (ICICI Equity/MF, Zerodha XLSX, Fixed Deposits CSV, Other Investments CSV, Equity Ledger)</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <a href="/api/template/fixed_deposits.csv" class="btn btn-outline">↓ Download FD Template (.csv)</a>
+          <a href="/api/template/other_investments.csv" class="btn btn-outline">↓ Download Other Investments Template (.csv)</a>
+        </div>
+      </div>
+      <form id="inbox-upload-form" class="upload-zone" onsubmit="return uploadInboxFiles(event)">
+        <div>
+          <strong>Drop or choose fresh broker export files to update <code>data/inbox/</code></strong>
+          <div class="muted">Accepted: <code>*Eqportfolio*.csv</code>, <code>*MFPortfolioData*.xls*</code>, <code>holdings-*.xlsx</code>, <code>fixed_deposits.csv</code>, <code>other_investments.csv</code>, <code>*PortFolioEqtAll*.xls*</code></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input id="inbox-file-input" type="file" name="files" multiple accept=".csv,.xls,.xlsx">
+          <button type="submit" class="btn btn-dark">Upload to /inbox &amp; Reload</button>
+        </div>
+      </form>
+      <div class="table-wrap" style="margin-top:12px">
+        <table>
+          <thead><tr><th>Inbox Filename</th><th>Detected Source</th><th class="num">Size</th><th>Last Updated</th></tr></thead>
+          <tbody>{inbox_rows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Investable Assets</div>
+        <div class="kpi-val">{_inr(s['investable_net_worth'])}</div>
+        <div class="kpi-note">Broker ({_inr(s['broker_val'])}) + Cash/FD ({_inr(s['cash_total'])})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Total Net Worth</div>
+        <div class="kpi-val">{_inr(s['total_net_worth'])}</div>
+        <div class="kpi-note">After Loans ({_inr(-s['total_debt'])})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Effective Equity</div>
+        <div class="kpi-val">{s['actual_eq_pct']:.1f}%</div>
+        <div class="kpi-note">Age-{int(s['age'])} Target: ~{s['target_eq_pct']:.0f}% ({_e(eq_note)})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Unrealized Broker P&amp;L</div>
+        <div class="kpi-val {'pos' if s['broker_pnl'] >= 0 else 'neg'}">{_inr(s['broker_pnl'], True)}</div>
+        <div class="kpi-note">Invested: {_inr(s['broker_inv'])}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Stocks Action Summary</div>
+        <div class="kpi-val">{h.get('weak_exits', 0) + h.get('gain_prunes', 0)} Full Exits</div>
+        <div class="kpi-note">{h.get('cross_count', 0)} cross-acct · {h.get('part_trims', 0)} part-trims</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Smart Alerts &amp; Rebalance Windows</h2>
+          <p class="card-sub">T-24 month glide, FD maturity, Regular MF drag, Feb 1–Mar 15 Rebalance, Apr 1–May 31 Corporate NPS</p>
+        </div>
+      </div>
+      <div class="alert-list">{alerts_html}</div>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Net Worth &amp; PAN Tax-Bucket Split</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Category</th><th class="num">Amount (Rs.)</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Broker Holdings (Total)</strong></td><td class="num"><strong>{_inr(s['broker_val'])}</strong></td><td>Invested: {_inr(s['broker_inv'])}</td></tr>
+              {broker_rows}
+              <tr><td>Bank Fixed Deposits &amp; Cash</td><td class="num">{_inr(s['cash_total'])}</td><td>Emergency buffer: {_inr(s['emergency_min'])}</td></tr>
+              <tr><td>EPF / PPF / NPS</td><td class="num">{_inr(s['govt_total'])}</td><td>Government fixed income</td></tr>
+              <tr><td>Real Estate (Invest + Home)</td><td class="num">{_inr(s['total_re_val'])}</td><td>Invest: {_inr(s['re_invest_val'])} · Home: {_inr(s['re_home_val'])}</td></tr>
+              <tr><td>Outstanding Loans</td><td class="num neg">{_inr(-s['total_debt'])}</td><td>Liabilities</td></tr>
+              <tr><td><strong>Investable Assets</strong></td><td class="num"><strong>{_inr(s['investable_net_worth'])}</strong></td><td>Financial + investment corpus</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Asset Allocation</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Asset Bucket</th><th class="num">Value</th><th class="num">Share of Investable</th></tr></thead>
+            <tbody>{alloc_rows}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Monthly Surplus Deployment Plan ({_inr(s['surplus'])}/month)</h2>
+          <p class="card-sub">Age-adjusted &amp; Goal-horizon mixes (including 65% Aggressive Hybrid + 35% Debt for 3–5 yr bracket)</p>
+        </div>
+      </div>
+      {gap_banner}
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Goal</th><th>Status</th><th class="num">Allocated SIP</th><th class="num">Required SIP</th><th>Recommended Asset Mix</th></tr></thead>
+          <tbody>{goal_rows}</tbody>
+        </table>
+      </div>
+    </section>
+    {ledger_card}
+    {fd_other_card}
+    """
+
+    extra_js = """
+    async function uploadInboxFiles(ev) {
+      ev.preventDefault();
+      const input = document.getElementById('inbox-file-input');
+      if (!input || !input.files || !input.files.length) {
+        showToast('Choose one or more .csv/.xls/.xlsx files first.');
+        return false;
+      }
+      const fd = new FormData();
+      for (const f of input.files) {
+        fd.append('files', f, f.name);
+      }
+      showToast('Uploading to data/inbox/...');
+      try {
+        const res = await fetch('/api/upload', { method: 'POST', body: fd });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Upload failed');
+        showToast('Saved ' + out.saved.join(', ') + '. Reloading...');
+        setTimeout(() => window.location.reload(), 600);
+      } catch (err) {
+        showToast('Upload error: ' + err.message, 5000);
+      }
+      return false;
+    }
+    """
+    return _render_shell("Overview & Goals", "overview", s["ref_date"], body, extra_js=extra_js)
+
+
+def render_stocks_page(data: dict) -> str:
+    """Page 2: Stocks & ETFs Workbench with direct Zerodha Kite & ICICI Direct order execution."""
+    st = data["stocks"]
+    ref_date = st.get("ref_date", "")
+    if st.get("empty"):
+        return _render_shell(
+            "Stocks & ETFs",
+            "stocks",
+            ref_date,
+            f'<div class="card"><h2>Stocks &amp; ETFs</h2><p>{_e(st.get("reason", "No stock holdings found."))}</p></div>',
+        )
+
+    # Guardrails
+    guardrails_html = []
+    if st["stock_cap_alert"]:
+        guardrails_html.append(
+            f'<div class="alert-item alert-warn"><strong>[STOCK COUNT CAP ALERT]</strong> '
+            f'You hold <strong>{st["unique_eq_count"]}</strong> unique Direct Equity stocks (IPS target: <strong>15–20</strong>). '
+            f'Executing all recommended full exits removes <strong>{st["full_exit_count"]}</strong> stocks → '
+            f'<strong>{st["projected_eq_count"]}</strong> remaining; pause new direct stock buys.</div>'
+        )
+    else:
+        guardrails_html.append(
+            f'<div class="alert-item alert-ok"><strong>Stock Count Cap (15–20 Target):</strong> '
+            f'Within target ({st["unique_eq_count"]} unique stocks).</div>'
+        )
+    if st["conc_alerts"]:
+        for c in st["conc_alerts"]:
+            guardrails_html.append(
+                f'<div class="alert-item alert-crit"><strong>[CONCENTRATION ALERT &gt; 8%]</strong> '
+                f'{_e(c["symbol"])} is <strong>{c["pct_nw"]:.1f}%</strong> ({_inr(c["val"])}); '
+                f'trim ~{c["trim_sh"]} shares ({_inr(c["excess"])}).</div>'
+            )
+    elif st.get("top_holding"):
+        top = st["top_holding"]
+        guardrails_html.append(
+            f'<div class="alert-item alert-ok"><strong>Single-Stock Concentration (&le; 8% Cap):</strong> '
+            f'Passed — largest Direct Equity <strong>{_e(top["symbol"])}</strong> is <strong>{top["pct_nw"]:.1f}%</strong> ({_inr(top["val"])}).</div>'
+        )
+
+    # Cross-account rows
+    cross_rows = []
+    for p in st["cross_accounts"]:
+        sym = p["symbol"]
+        ltp = float(p["sell_ltp"] or 0.0)
+        act_kind = p["action_kind"]
+        bucket_tag = "Spouse" if "Spouse" in p.get("sell_broker", "") else "Self"
+        t_brk = p.get("target_broker", "ICICI Direct")
+        short_lbl = "Zerodha " if "zerodha" in t_brk.lower() else "ICICI "
+        btn_html = (
+            _broker_action_buttons(t_brk, sym, "SELL", p["order_qty"], ltp,
+                                   label=short_lbl + f"SELL {p['order_qty']}")
+            if p["order_qty"] > 0 else ""
+        )
+        amt_txt = _inr(p["sell_amt"]) if p["sell_qty"] > 0 else f"Hold (opt. trim {p['part_qty']} sh)"
+        cross_tax = f'<div class="muted">FIFO: {_e(p["tax_lot_note"])}</div>' if p.get("tax_lot_note") else ""
+        cross_rows.append(
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{bucket_tag}">'
+            f'<td><strong>{_e(sym)}</strong>{cross_tax}</td>'
+            f'<td>{_e(p["s_str"])}</td>'
+            f'<td>{_e(p["w_str"])}</td>'
+            f'<td>{_badge_for_action(act_kind, p["action"])}</td>'
+            f'<td><strong>{p["sell_qty"] if p["sell_qty"] > 0 else "HOLD"}</strong> <span class="muted">{_e(amt_txt)}</span>{btn_html}</td>'
+            f'<td class="sig">{_badge_for_verdict(p["signal"]["verdict"], sym, p["signal"]["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, p["signal"]["verdict"], p["signal"]["summary"])}</div></td>'
+            f'<td class="sig">{_e(p["rationale"])}</td>'
+            f'</tr>'
+        )
+
+    # Loss tail rows
+    loss_rows = []
+    for r in st["loss_tails"]:
+        sym = r["symbol"]
+        act_kind = r["action_kind"]
+        pan_tag = "Spouse" if str(r["b_short"]).startswith("Spouse") else "Self"
+        btn_html = (
+            _broker_action_buttons(r["broker"], sym, "SELL", r["sell_qty"], r["ltp"])
+            if r["sell_qty"] > 0 else ""
+        )
+        act_label = f"SELL {r['sell_qty']}/{r['qty']} ({_inr(r['sell_amt'])})" if r["sell_qty"] > 0 else f"HOLD (0/{r['qty']})"
+        tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
+        loss_rows.append(
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<td><strong>{_e(sym)}</strong></td>'
+            f'<td>{_e(r["b_short"])}{tax_sub}</td>'
+            f'<td class="num">{r["qty"]}</td>'
+            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}</td>'
+            f'<td class="num">{_inr(r["val"])}</td>'
+            f'<td class="num neg">{_inr(r["pnl"], True)}</td>'
+            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}</td>'
+            f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}</td>'
+            f'</tr>'
+        )
+
+    # Micro gain rows
+    micro_rows = []
+    for r in st["micro_gains"]:
+        sym = r["symbol"]
+        act_kind = r["action_kind"]
+        pan_tag = "Spouse" if str(r["b_short"]).startswith("Spouse") else "Self"
+        if r["sell_qty"] > 0:
+            act_label = f"SELL {r['sell_qty']}/{r['qty']} ({_inr(r['sell_amt'])})"
+            btn_html = _broker_action_buttons(r["broker"], sym, "SELL", r["sell_qty"], r["ltp"])
+        else:
+            act_label = f"HOLD or +{_inr(r['topup_amt'])} (~{r['topup_sh']} sh)"
+            btn_html = _broker_action_buttons("Zerodha", sym, "BUY", max(1, r["topup_sh"]), r["ltp"],
+                                              label=f"Kite BUY {r['topup_sh']}")
+        tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
+        micro_rows.append(
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<td><strong>{_e(sym)}</strong></td>'
+            f'<td>{_e(r["b_short"])}{tax_sub}</td>'
+            f'<td class="num">{r["qty"]}</td>'
+            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}</td>'
+            f'<td class="num">{_inr(r["val"])}</td>'
+            f'<td class="num pos">{_inr(r["pnl"], True)}</td>'
+            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}</td>'
+            f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}</td>'
+            f'</tr>'
+        )
+
+    # Core rows
+    core_rows = []
+    for r in st["core_positions"]:
+        sym = r["symbol"]
+        act_kind = r["action_kind"]
+        pan_tag = "Spouse" if str(r["b_short"]).startswith("Spouse") else "Self"
+        short_lbl = "Kite " if "zerodha" in str(r["broker"]).lower() else "ICICI "
+        btn_html = (
+            _broker_action_buttons(r["broker"], sym, "SELL", r["sell_qty"], r["ltp"],
+                                   label=short_lbl + f"SELL {r['sell_qty']}")
+            if r["sell_qty"] > 0 else ""
+        )
+        if r["sell_qty"] > 0:
+            rec_txt = f"{act_kind} {r['sell_qty']}/{r['qty']} ({_inr(r['sell_amt'])})"
+        else:
+            rec_txt = f"HOLD ({r['qty']} sh)"
+        pnl_cls = "pos" if r["pnl"] >= 0 else "neg"
+        tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
+        core_rows.append(
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(r["asset"])}</div></td>'
+            f'<td>{_e(r["b_short"])}{tax_sub}</td>'
+            f'<td class="num">{r["qty"]}</td>'
+            f'<td class="num">{_inr(r["val"])}</td>'
+            f'<td class="num {pnl_cls}">{_inr(r["pnl"], True)}</td>'
+            f'<td>{_badge_for_action(act_kind, rec_txt)}{btn_html}</td>'
+            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, r["verdict"], r["summary"])}</div></td>'
+            f'</tr>'
+        )
+
+    verif_map = st.get("verifications") or {}
+    pre_exit_list = st.get("pre_exit_prompts", [])
+    fresh_cnt = sum(
+        1 for p in pre_exit_list
+        if verif_map.get(p["symbol"], {}).get("answer") and not verif_map.get(p["symbol"], {}).get("is_stale")
+    )
+    stale_cnt = sum(
+        1 for p in pre_exit_list
+        if verif_map.get(p["symbol"], {}).get("answer") and verif_map.get(p["symbol"], {}).get("is_stale")
+    )
+    pending_cnt = max(0, len(pre_exit_list) - fresh_cnt - stale_cnt)
+
+    lb = st["loss_by_bucket"]
+    loss_summary_str = " · ".join(
+        f"{_e(brk)} = <strong>{_inr(amt)}</strong>"
+        for brk, amt in sorted(lb.items())
+    ) or "None"
+    body = f"""
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">2. Stocks &amp; ETFs Action Workbench</h1>
+        <p class="page-sub">Accounts mapped dynamically via <code>broker_tax_buckets</code> · Click any SELL/BUY button to execute on Zerodha Kite or ICICI Direct</p>
+      </div>
+    </div>
+
+    <section class="broker-bar">
+      <div>
+        <strong>Direct Broker Execution (Zerodha Kite &amp; ICICI Direct)</strong>
+        <div class="muted">Enter a Kite Connect <code>api_key</code> for 1-click multi-stock <code>kite.zerodha.com/connect/basket</code> POST, or leave blank to copy order tickets + open Kite Holdings / ICICI Direct + download Zerodha Basket JSON.</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input id="kite-api-key" class="input-sm" type="text" placeholder="Optional Kite api_key...">
+        <button type="button" class="btn btn-dark" onclick="runSelectedKiteBasket()">Execute Selected in Kite (<span id="basket-count">0</span>)</button>
+        <button type="button" class="btn btn-outline" onclick="downloadZerodhaBasketJson()">Export Zerodha Basket JSON</button>
+        <a href="https://secure.icicidirect.com" target="_blank" rel="noopener" class="btn btn-outline">Open ICICI Direct ↗</a>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">IPS Compliance Guardrails</h2></div>
+      <div class="alert-list">{''.join(guardrails_html)}</div>
+    </section>
+
+    <div class="toolbar">
+      <div class="pill-group">
+        <button type="button" class="filter-pill active" onclick="setActionFilter('ALL', this)">All Rows</button>
+        <button type="button" class="filter-pill" onclick="setActionFilter('SELL', this)">Full SELL / HARVEST</button>
+        <button type="button" class="filter-pill" onclick="setActionFilter('TRIM', this)">PART-TRIM</button>
+        <button type="button" class="filter-pill" onclick="setActionFilter('INVEST', this)">CONSOLIDATE / INVEST</button>
+        <button type="button" class="filter-pill" onclick="setActionFilter('HOLD', this)">HOLD</button>
+      </div>
+      <div class="pill-group">
+        <button type="button" class="filter-pill pan-pill active" onclick="setPanFilter('ALL', this)">All PANs</button>
+        <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Self', this)">Self PAN</button>
+        <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Spouse', this)">Spouse PAN</button>
+        <input id="sym-search" class="input-sm" type="search" placeholder="Search stock symbol..." oninput="applyStockFilters()">
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">A. Cross-Account Holdings ({len(st['cross_accounts'])} Stocks Across Multiple Accounts)</h2>
+          <p class="card-sub">Keep separate-PAN low-cost core positions untouched unless exiting a weak stock; consolidate small primary-account stubs if simplifying.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol</th><th>Primary / Small Leg (Qty / Val / P&amp;L)</th><th>Core / Spouse Leg (Qty / Val / P&amp;L)</th><th>Action</th><th>Order &amp; Execute</th><th>Signals</th><th>Rationale</th></tr></thead>
+          <tbody>{''.join(cross_rows)}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">B. Tax-Loss Harvesting &amp; Quality-Dip Review (&lt; Rs. 25k, Loss &lt; 0 | {len(st['loss_tails'])} Stocks)</h2>
+          <p class="card-sub">Harvestable Loss Summary (By Account): {loss_summary_str}</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals</th></tr></thead>
+          <tbody>{''.join(loss_rows)}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">C. Non-Loss Micro-Positions (&lt; Rs. 25k, P&amp;L &ge; 0 | {len(st['micro_gains'])} Stocks)</h2>
+          <p class="card-sub">Prune weak micro-lots; pause new buys on strong lots until total stock count approaches 15–20.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals</th></tr></thead>
+          <tbody>{''.join(micro_rows)}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">D. Core Stock &amp; ETF Positions (&ge; Rs. 25k | {len(st['core_positions'])} Positions)</h2>
+          <p class="card-sub">Full-sell weak loss-making/negative-EPS holdings, 25% profit-trim stretched P/E peaks, and hold quality compounders &amp; core ETFs.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Recommendation &amp; Execute</th><th>Verdict &amp; YoY Signals</th></tr></thead>
+          <tbody>{''.join(core_rows)}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">E. Pre-Exit AI Verification Prompts (IPS [1.3.D])</h2>
+          <p class="card-sub">Results &amp; timestamps live in the dedicated <strong>AI Exit Audit</strong> tab: <strong>{fresh_cnt} Fresh</strong> (&le; 7d) · <strong>{stale_cnt} Stale</strong> (&gt; 7d) · <strong>{pending_cnt} Pending</strong></p>
+        </div>
+        <a href="/ai-audit" class="btn btn-primary">Open 4. AI Exit Audit (1.3.D) →</a>
+      </div>
+    </section>
+    """
+
+    extra_js = """
+    window.__actFilter = 'ALL';
+    window.__panFilter = 'ALL';
+
+    function setActionFilter(act, btn) {
+      window.__actFilter = act;
+      document.querySelectorAll('.toolbar .filter-pill:not(.pan-pill)').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applyStockFilters();
+    }
+
+    function setPanFilter(pan, btn) {
+      window.__panFilter = pan;
+      document.querySelectorAll('.toolbar .pan-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applyStockFilters();
+    }
+
+    function applyStockFilters() {
+      const q = (document.getElementById('sym-search')?.value || '').trim().toUpperCase();
+      document.querySelectorAll('tr.stock-row').forEach(row => {
+        const sym = (row.dataset.symbol || '').toUpperCase();
+        const act = row.dataset.action || '';
+        const pan = row.dataset.pan || '';
+        const matchAct = window.__actFilter === 'ALL' || act === window.__actFilter;
+        const matchPan = window.__panFilter === 'ALL' || pan === window.__panFilter;
+        const matchQ = !q || sym.includes(q);
+        row.style.display = (matchAct && matchPan && matchQ) ? '' : 'none';
+      });
+    }
+
+    function collectSelectedKiteOrders() {
+      const orders = [];
+      document.querySelectorAll('.kite-basket-cb:checked').forEach(cb => {
+        orders.push({
+          variety: 'regular',
+          exchange: 'NSE',
+          tradingsymbol: cb.dataset.symbol,
+          transaction_type: cb.dataset.txn || 'SELL',
+          quantity: parseInt(cb.dataset.qty || '1', 10),
+          order_type: 'MARKET',
+          product: 'CNC'
+        });
+      });
+      return orders;
+    }
+
+    function updateBasketCount() {
+      const el = document.getElementById('basket-count');
+      if (el) el.textContent = String(document.querySelectorAll('.kite-basket-cb:checked').length);
+    }
+
+    function runSelectedKiteBasket() {
+      const orders = collectSelectedKiteOrders();
+      if (!orders.length) {
+        showToast('Tick one or more Zerodha Basket checkboxes first.');
+        return;
+      }
+      if (!submitKiteBasketPayload(orders)) {
+        copyText(JSON.stringify(orders), 'No Kite API key set — copied basket JSON & opening Kite Holdings.');
+        window.open('https://kite.zerodha.com/holdings', '_blank', 'noopener');
+      }
+    }
+
+    function downloadZerodhaBasketJson() {
+      let orders = collectSelectedKiteOrders();
+      if (!orders.length) {
+        document.querySelectorAll('.kite-basket-cb[data-txn="SELL"]').forEach(cb => {
+          orders.push({
+            variety: 'regular',
+            exchange: 'NSE',
+            tradingsymbol: cb.dataset.symbol,
+            transaction_type: 'SELL',
+            quantity: parseInt(cb.dataset.qty || '1', 10),
+            order_type: 'MARKET',
+            product: 'CNC'
+          });
+        });
+      }
+      if (!orders.length) {
+        showToast('No Zerodha orders available for basket export.');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(orders, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'zerodha_kite_basket.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Downloaded zerodha_kite_basket.json (' + orders.length + ' order(s)).');
+    }
+
+    document.addEventListener('change', (ev) => {
+      if (ev.target && ev.target.classList && ev.target.classList.contains('kite-basket-cb')) {
+        updateBasketCount();
+      }
+    });
+    """
+    return _render_shell("Stocks & ETFs", "stocks", ref_date, body, extra_js=extra_js)
+
+
+def render_ai_audit_page(data: dict) -> str:
+    """Page 4: Dedicated IPS [1.3.D] Pre-Exit AI Verification results with >7-day staleness tracking."""
+    st = data["stocks"]
+    ref_date = st.get("ref_date", "")
+    if st.get("empty"):
+        return _render_shell(
+            "AI Exit Audit (1.3.D)",
+            "ai",
+            ref_date,
+            f'<div class="card"><h2>AI Exit Audit</h2><p>{_e(st.get("reason", "No stock holdings found."))}</p></div>',
+        )
+
+    verif_map = st.get("verifications") or {}
+    pre_exit_list = st.get("pre_exit_prompts", [])
+    fresh_cnt = 0
+    stale_cnt = 0
+    pending_cnt = 0
+    rows_html: list[str] = []
+
+    for p in pre_exit_list:
+        sym = p["symbol"]
+        v = verif_map.get(sym)
+        if v and v.get("answer"):
+            is_stale = bool(v.get("is_stale"))
+            if is_stale:
+                stale_cnt += 1
+                freshness_state = "STALE"
+                age_badge = (
+                    f'<span class="badge badge-trim">Stale ({_e(v.get("age_label", ">7d"))}) · Re-validate (&gt;7d old)</span>'
+                )
+                box_cls = "sig-explain-box"
+                stale_note = '<div class="alert-item alert-warn" style="margin-top:6px;padding:7px 10px;font-size:12px">This AI verification is more than 1 week old. Suggest clicking <strong>Re-validate</strong> to refresh Screener quarters &amp; NSE filings before trading.</div>'
+            else:
+                fresh_cnt += 1
+                freshness_state = "FRESH"
+                age_badge = (
+                    f'<span class="badge badge-hold">Fresh ({_e(v.get("age_label", "Today"))})</span>'
+                )
+                box_cls = "sig-explain-box focused"
+                stale_note = ""
+
+            given_at = _e(v.get("verified_at") or v.get("as_of") or "-")
+            tools_txt = _e(", ".join(v.get("tools_used", [])))
+            v_html = (
+                f'<div id="ai-res-{_e(sym)}" class="{box_cls}" style="margin-top:8px">'
+                f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">'
+                f'<span><strong>{_e(v.get("engine", "ollama"))}</strong> · Given: <strong>{given_at}</strong> {age_badge}</span>'
+                f'<span class="muted">Tools: {tools_txt}</span>'
+                f'</div>'
+                f'{stale_note}'
+                f'<div style="white-space:pre-wrap;font-size:12.5px;margin-top:6px">{_e(v.get("answer", ""))}</div>'
+                f'</div>'
+            )
+        else:
+            pending_cnt += 1
+            freshness_state = "PENDING"
+            v_html = (
+                f'<div id="ai-res-{_e(sym)}" class="muted" style="margin-top:8px">'
+                f'<span class="badge badge-neutral">Not Verified Yet</span> '
+                f'Click <strong>Run AI Verify</strong> to fetch Screener quarterly results + NSE corporate filings via Ollama.'
+                f'</div>'
+            )
+
+        rows_html.append(
+            f'<tr class="ai-row" data-symbol="{_e(sym)}" data-fresh="{freshness_state}">'
+            f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(p["act"])}</div></td>'
+            f'<td class="sig">{_render_signal_pills(sym, p["act"], p["sig_sum"])}</td>'
+            f'<td><div>{_e(p["prompt"])}</div>{v_html}</td>'
+            f'<td><div class="action-btns">'
+            f'<button type="button" class="btn-xs btn-coin" onclick="runAiVerify(\'{_e(sym)}\', true, this)">{"Re-validate" if v else "Run AI Verify"}</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="copyText({json.dumps(p["prompt"])}, \'Copied 1.3.D prompt for {_e(sym)}\')">Copy Prompt</button>'
+            f'</div></td>'
+            f'</tr>'
+        )
+
+    stale_banner = ""
+    if stale_cnt > 0:
+        stale_banner = (
+            f'<div class="alert-item alert-warn" style="margin-bottom:16px">'
+            f'<strong>Staleness Reminder (&gt; 1 Week Old):</strong> {stale_cnt} verification result(s) are more than 7 days old. '
+            f'Click <strong>Re-validate All Stale (&gt;7d)</strong> before placing exit orders so quarterly results and recent NSE filings are fresh.'
+            f'</div>'
+        )
+
+    body = f"""
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">4. Pre-Exit AI Verification Results (IPS [1.3.D])</h1>
+        <p class="page-sub">Tracks when each AI response was given and flags results older than 7 days for re-validation via Ollama + Screener/NSE tools.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a href="/stocks" class="btn btn-outline">← Back to Stocks &amp; Brokers</a>
+        <button type="button" class="btn btn-dark" onclick="verifyBatch('STALE')">Re-validate All Stale (&gt;7d)</button>
+        <button type="button" class="btn btn-primary" onclick="verifyBatch('PENDING')">Verify Pending</button>
+      </div>
+    </div>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Section E Candidates</div>
+        <div class="kpi-val">{len(pre_exit_list)}</div>
+        <div class="kpi-note">Exit / Trim / Cross-Account review list</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Fresh (&le; 7 Days)</div>
+        <div class="kpi-val pos">{fresh_cnt}</div>
+        <div class="kpi-note">Current Screener + NSE snapshot</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Stale (&gt; 7 Days)</div>
+        <div class="kpi-val {'neg' if stale_cnt > 0 else ''}">{stale_cnt}</div>
+        <div class="kpi-note">Suggest validating again before trade</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Not Verified Yet</div>
+        <div class="kpi-val">{pending_cnt}</div>
+        <div class="kpi-note">Click Run AI Verify on demand</div>
+      </div>
+    </section>
+
+    {stale_banner}
+
+    <div class="toolbar">
+      <div class="pill-group">
+        <button type="button" class="filter-pill active" onclick="setAiFilter('ALL', this)">All ({len(pre_exit_list)})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('STALE', this)">Stale &gt; 7d ({stale_cnt})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('FRESH', this)">Fresh &le; 7d ({fresh_cnt})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('PENDING', this)">Pending ({pending_cnt})</button>
+      </div>
+      <div>
+        <input id="ai-sym-search" class="input-sm" type="search" placeholder="Search symbol..." oninput="applyAiFilters()">
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol</th><th>Signals</th><th>Prompt &amp; Timestamped AI Verification</th><th>Actions</th></tr></thead>
+          <tbody>{''.join(rows_html)}</tbody>
+        </table>
+      </div>
+    </section>
+    """
+
+    extra_js = r"""
+    window.__aiFilter = 'ALL';
+
+    function setAiFilter(state, btn) {
+      window.__aiFilter = state;
+      document.querySelectorAll('.toolbar .filter-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applyAiFilters();
+    }
+
+    function applyAiFilters() {
+      const q = (document.getElementById('ai-sym-search')?.value || '').trim().toUpperCase();
+      document.querySelectorAll('tr.ai-row').forEach(row => {
+        const sym = (row.dataset.symbol || '').toUpperCase();
+        const st = row.dataset.fresh || 'PENDING';
+        const matchSt = window.__aiFilter === 'ALL' || st === window.__aiFilter;
+        const matchQ = !q || sym.includes(q);
+        row.style.display = (matchSt && matchQ) ? '' : 'none';
+      });
+    }
+
+    async function runAiVerify(symbol, force, btn) {
+      const box = document.getElementById('ai-res-' + symbol);
+      const row = box ? box.closest('tr.ai-row') : null;
+      const origTxt = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+      if (box) { box.className = 'sig-explain-box'; box.textContent = 'Calling Ollama + Screener Quarters + NSE Filings for ' + symbol + '...'; }
+      try {
+        const res = await fetch('/api/verify-exit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol, force: Boolean(force) }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Verification failed');
+        if (row) row.dataset.fresh = 'FRESH';
+        if (box) {
+          const tools = (data.tools_used || []).join(', ');
+          const givenAt = data.verified_at || data.as_of || '';
+          const ageLbl = data.age_label || 'Just now';
+          box.className = 'sig-explain-box focused';
+          box.innerHTML =
+            `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">` +
+            `<span><strong>${_escHtml(data.engine || 'ollama')}</strong> · Given: <strong>${_escHtml(givenAt)}</strong> ` +
+            `<span class="badge badge-hold">Fresh (${_escHtml(ageLbl)})</span></span>` +
+            `<span class="muted">Tools: ${_escHtml(tools)}</span>` +
+            `</div>` +
+            `<div style="white-space:pre-wrap;font-size:12.5px;margin-top:6px">${_escHtml(data.answer || '')}</div>`;
+        }
+        if (btn) btn.textContent = 'Re-validate';
+        showToast('Verified ' + symbol + ' via ' + (data.engine || 'Ollama'));
+      } catch (err) {
+        if (box) { box.className = 'alert-item alert-crit'; box.textContent = 'AI Verify error: ' + err.message; }
+        showToast('AI Verify error: ' + err.message, 5000);
+        if (btn) btn.textContent = origTxt || 'Run AI Verify';
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function verifyBatch(targetState) {
+      const rows = Array.from(document.querySelectorAll(`tr.ai-row[data-fresh="${targetState}"]`));
+      if (!rows.length) {
+        showToast('No ' + targetState.toLowerCase() + ' stocks to verify.');
+        return;
+      }
+      showToast('Running sequential verification for ' + rows.length + ' stock(s)...', 8000);
+      for (const row of rows) {
+        const sym = row.dataset.symbol;
+        const btn = row.querySelector('button.btn-coin');
+        if (sym) await runAiVerify(sym, true, btn);
+      }
+      showToast('Batch verification finished.');
+    }
+    """
+    return _render_shell("AI Exit Audit (1.3.D)", "ai", ref_date, body, extra_js=extra_js)
+
+
+def render_mutual_funds_page(data: dict) -> str:
+    """Page 3: Mutual Funds Regular->Direct Switches, SIP Waterfall, Varsity Audit & Tax Playbook."""
+    mf = data["mutual_funds"]
+
+    loss_rows = "".join(
+        f'<tr>'
+        f'<td><strong>{_e(x["name"])}</strong></td>'
+        f'<td class="num">{x["units"]:,.3f}</td>'
+        f'<td class="num">{x["cur_nav"]:.3f}</td>'
+        f'<td class="num">{_inr(x["value"])}</td>'
+        f'<td class="num neg">{_inr(x["pnl"], True)}</td>'
+        f'<td class="num"><strong>{x["switch_units"]:,.3f} (ALL)</strong></td>'
+        f'<td>~{_inr(x["annual_trail_fee"])}/yr'
+        f'<div class="action-btns">'
+        f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["switch_units"]:.3f}\')">Switch in ICICI Direct</button>'
+        f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'Reinvest in Coin Direct\')">Buy Direct in Coin</button>'
+        f'</div></td>'
+        f'</tr>'
+        for x in mf["loss_exits"]
+    ) or '<tr><td colspan="7" class="muted">No loss-making Regular MFs found.</td></tr>'
+
+    eq_sw_rows = ""
+    for x in mf["equity_switches"]:
+        is_now = x["switch_units"] > 0
+        status_badge = _badge_for_action("INVEST" if is_now else "HOLD", x["status"])
+        btns = ""
+        if is_now:
+            btns = (
+                f'<div class="action-btns">'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["switch_units"]:.3f}\')">Switch {x["switch_units"]:,.3f} ICICI</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'Buy Direct in Zerodha Coin\')">Coin Direct</button>'
+                f'</div>'
+            )
+        eq_sw_rows += (
+            f'<tr>'
+            f'<td><strong>{_e(x["name"])}</strong></td>'
+            f'<td class="num">{x["units"]:,.3f}</td>'
+            f'<td class="num">{_inr(x["value"])}</td>'
+            f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
+            f'<td class="num"><strong>{x["switch_units"]:,.3f}</strong></td>'
+            f'<td class="num">{_inr(x["switch_value"])}</td>'
+            f'<td class="num">{_inr(x["est_gain"])}</td>'
+            f'<td>{status_badge}{btns}</td>'
+            f'</tr>'
+        )
+
+    debt_rows = "".join(
+        f'<tr>'
+        f'<td><strong>{_e(x["name"])}</strong></td>'
+        f'<td class="num">{x["units"]:,.3f}</td>'
+        f'<td class="num">{_inr(x["value"])}</td>'
+        f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
+        f'<td>Taxed at {mf["tax_slab_pct"]}% slab on redemption; hold unless shifting to Arbitrage/Emergency.</td>'
+        f'</tr>'
+        for x in mf["debt_regular"]
+    ) or '<tr><td colspan="5" class="muted">None.</td></tr>'
+
+    dir_rows = "".join(
+        f'<tr>'
+        f'<td><strong>{_e(x["name"])}</strong></td>'
+        f'<td>{_e(x["asset_class"])}</td>'
+        f'<td class="num">{x["units"]:,.3f}</td>'
+        f'<td class="num">{_inr(x["value"])}</td>'
+        f'<td class="num {"pos" if x["pnl"] >= 0 else "neg"}">{_inr(x["pnl"], True)}</td>'
+        f'<td><button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'SIP / Top-up in Coin\')">Open in Coin ↗</button></td>'
+        f'</tr>'
+        for x in mf["direct_mfs"]
+    )
+
+    sip_rows = "".join(
+        f'<tr>'
+        f'<td><strong>{_e(r["label"])}</strong></td>'
+        f'<td>{_badge_for_action("HOLD" if "Funded" in r["status"] else "TRIM", r["status"])}</td>'
+        f'<td class="num"><strong>{_inr(r["alloc_sip"])}/mo</strong></td>'
+        f'<td class="num">{_inr(r["req_sip"])}/mo</td>'
+        f'<td>{_e(r["preferred_fund"])}'
+        f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
+        f'onclick="executeCoinAction({json.dumps(r["preferred_fund"])}, \'Start SIP {_inr(r["alloc_sip"])}/mo\')">Start SIP in Coin ↗</button></div></td>'
+        f'</tr>'
+        for r in mf["allocations"]
+    )
+
+    varsity_rows = ""
+    for m in mf["varsity_rows"]:
+        r3 = f"{m['roll_3y_med']:.1f}% ({m['roll_3y_min']:.1f}%)" if m.get("roll_3y_med") is not None else "N/A"
+        r5 = f"{m['roll_5y_med']:.1f}%" if m.get("roll_5y_med") is not None else "N/A"
+        sd = f"{m['std_dev_pct']:.1f}%" if m.get("std_dev_pct") is not None else "N/A"
+        sh = f"{m['sharpe']:.2f}" if m.get("sharpe") is not None else "N/A"
+        so = f"{m['sortino']:.2f}" if m.get("sortino") is not None else "N/A"
+        cap = (
+            f"{m['up_capture']:.0f}% / {m['down_capture']:.0f}%"
+            if m.get("up_capture") is not None and m.get("down_capture") is not None
+            else "-"
+        )
+        varsity_rows += (
+            f'<tr>'
+            f'<td><strong>{_e(m["name"])}</strong></td>'
+            f'<td>{_e(m["plan_type"])}</td>'
+            f'<td class="num">{_e(r3)}</td>'
+            f'<td class="num">{_e(r5)}</td>'
+            f'<td class="num">{_e(sd)}</td>'
+            f'<td class="num">{_e(sh)}</td>'
+            f'<td class="num">{_e(so)}</td>'
+            f'<td class="num">{_e(cap)}</td>'
+            f'<td>{_badge_for_verdict(m["verdict"])}</td>'
+            f'</tr>'
+        )
+
+    tax_cards = "".join(
+        f'<div class="alert-item"><strong>{_e(t)}:</strong> {_e(desc)}</div>'
+        for t, desc in mf["tax_playbook"]
+    )
+
+    body = f"""
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">3. Mutual Funds, Switches &amp; Tax Playbook</h1>
+        <p class="page-sub">Regular-to-Direct Commission Elimination, Goal SIP Allocation &amp; Risk-Adjusted Fund Audit</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a href="https://coin.zerodha.com/funds" target="_blank" rel="noopener" class="btn btn-primary">Open Zerodha Coin ↗</a>
+        <a href="https://secure.icicidirect.com" target="_blank" rel="noopener" class="btn btn-outline">Open ICICI Direct ↗</a>
+      </div>
+    </div>
+
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Regular MFs (Commission-Bearing)</div>
+        <div class="kpi-val">{_inr(mf['tot_reg_val'])}</div>
+        <div class="kpi-note">{mf['reg_count']} Regular funds · ~{_inr(mf['tot_trail'])}/yr trail drag</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">This FY Switch Plan</div>
+        <div class="kpi-val">{_inr(mf['tot_sw_val'])}</div>
+        <div class="kpi-note">Uses {_inr(mf['ltcg_used'])} / {_inr(mf['ltcg_limit'])} remaining LTCG room (Realized eq. LTCG: {_inr(mf.get('ledger_fy_ltcg', 0), True)})</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Loss Offset Created</div>
+        <div class="kpi-val pos">{_inr(mf['loss_offset_created'])}</div>
+        <div class="kpi-note">From Regular loss FOF / equity loss exits</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Direct Plan MFs</div>
+        <div class="kpi-val">{_inr(mf['tot_dir_val'])}</div>
+        <div class="kpi-note">{len(mf['direct_mfs'])} Direct funds (Zero trail commission)</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">A1. Immediate Loss-Making Regular Switch (0 Tax + Loss Offset)</h2>
+          <p class="card-sub">Switch 100% of losing Regular units immediately and rebuy Direct in Zerodha Coin.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Fee Saved &amp; Execute</th></tr></thead>
+          <tbody>{loss_rows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">A2. Equity / Hybrid Regular → Direct Switch Plan (FIFO &gt; 12-mo units)</h2>
+          <p class="card-sub">Tax-free within Rs. {mf['ltcg_limit']:,.0f}/yr LTCG limit · Deferred to FY 2027-28: <strong>{_inr(mf['deferred_equity_val'])}</strong></p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Scheme</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
+          <tbody>{eq_sw_rows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">A3. Debt Regular MFs (Slab-Taxed)</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Gain</th><th>Tax Note</th></tr></thead>
+            <tbody>{debt_rows}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">B. Direct Plan Mutual Funds</h2></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Scheme</th><th>Class</th><th class="num">Units</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Coin</th></tr></thead>
+            <tbody>{dir_rows}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">C. Monthly SIP Deployment ({_inr(mf['surplus'])}/month → Direct MFs)</h2>
+          <p class="card-sub">Required SIP: {_inr(mf['total_req_sip'])}/mo</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Goal</th><th>Status</th><th class="num">Suggested SIP</th><th class="num">Required SIP</th><th>Target Fund &amp; Coin Action</th></tr></thead>
+          <tbody>{sip_rows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">D. Varsity Fund Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h2>
+          <p class="card-sub">Evaluated with rf = 6.5% vs UTI Nifty 50 Direct (120716). Review UNDERPERFORMER funds before adding new SIPs.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Scheme</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th>Verdict</th></tr></thead>
+          <tbody>{varsity_rows}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">E. {_e(mf.get('tax_playbook_heading', 'Tax-Saving Playbook'))}</h2></div>
+      <div class="alert-list">{tax_cards}</div>
+    </section>
+    """
+    return _render_shell("Mutual Funds & Tax", "mf", mf["ref_date"], body)
+
+
+def render_settings_page(data: dict) -> str:
+    """Page 5: Browser Profile, Goals, Liabilities & Broker Tax-Bucket Editor."""
+    ref_date = data["summary"]["ref_date"]
+    cfg_bundle = data.get("config") or {}
+    profile = cfg_bundle.get("profile") or {}
+    other_assets = cfg_bundle.get("other_assets") or {}
+
+    inv = profile.get("investor", {})
+    spouse = profile.get("spouse", {})
+    corp_nps = profile.get("corporate_nps", {})
+    govt = other_assets.get("fixed_income_govt", {})
+
+    profile_json_pretty = json.dumps(profile, indent=2)
+    assets_json_pretty = json.dumps(other_assets, indent=2)
+
+    body = f"""
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">5. Profile, Goals &amp; Account Settings</h1>
+        <p class="page-sub">Configure investor profile, spouse/children, goals, loans, and broker PAN tax-buckets directly from the browser — zero manual file editing required.</p>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="saveProfileForm()">Save Profile &amp; Goals</button>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Investor &amp; Tax Settings (Primary PAN)</h2></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label class="muted">Name<br><input id="inv-name" class="input-sm" style="width:100%" value="{_e(inv.get('name', ''))}"></label>
+          <label class="muted">DOB (YYYY-MM-DD)<br><input id="inv-dob" class="input-sm" style="width:100%" value="{_e(inv.get('dob', '1985-01-01'))}"></label>
+          <label class="muted">Retirement Age<br><input id="inv-ret" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('retirement_age', 60))}"></label>
+          <label class="muted">Monthly Surplus (Rs.)<br><input id="inv-surplus" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('monthly_surplus', 0))}"></label>
+          <label class="muted">Tax Regime (new / old)<br><input id="inv-regime" class="input-sm" style="width:100%" value="{_e(inv.get('tax_regime', 'new'))}"></label>
+          <label class="muted">Tax Slab %<br><input id="inv-slab" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('tax_slab_pct', 30))}"></label>
+          <label class="muted">Annual LTCG Exempt (Rs.)<br><input id="inv-ltcg" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('annual_ltcg_exempt_limit', 125000))}"></label>
+          <label class="muted">Emergency Buffer Target (Rs.)<br><input id="inv-emerg" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('min_emergency_buffer', 1000000))}"></label>
+          <label class="muted">Liquid Cash / Savings (Rs.)<br><input id="inv-cash" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('liquid_cash_and_savings', 0))}"></label>
+          <label class="muted">Corporate NPS Enrolled<br>
+            <select id="nps-enrolled" class="input-sm" style="width:100%">
+              <option value="false" {'selected' if not corp_nps.get('enrolled') else ''}>No (Remind Apr–May)</option>
+              <option value="true" {'selected' if corp_nps.get('enrolled') else ''}>Yes</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header"><h2 class="card-title">Spouse PAN &amp; Govt Fixed Income Balances</h2></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label class="muted">Spouse Tax Slab %<br><input id="sp-slab" type="number" class="input-sm" style="width:100%" value="{_e(spouse.get('tax_slab_pct', 0))}"></label>
+          <label class="muted">Spouse Liquid Cash (Rs.)<br><input id="sp-cash" type="number" class="input-sm" style="width:100%" value="{_e(spouse.get('liquid_cash_and_savings', 0))}"></label>
+          <label class="muted">EPF Balance (Rs.)<br><input id="g-epf" type="number" class="input-sm" style="width:100%" value="{_e(govt.get('epf_balance', 0))}"></label>
+          <label class="muted">PPF Balance (Rs.)<br><input id="g-ppf" type="number" class="input-sm" style="width:100%" value="{_e(govt.get('ppf_balance', 0))}"></label>
+          <label class="muted">NPS Balance (Rs.)<br><input id="g-nps" type="number" class="input-sm" style="width:100%" value="{_e(govt.get('nps_balance', 0))}"></label>
+          <label class="muted">SSY Balance (Rs.)<br><input id="g-ssy" type="number" class="input-sm" style="width:100%" value="{_e(govt.get('ssy_balance', 0))}"></label>
+        </div>
+        <p class="muted" style="margin-top:10px">Tip: Leave Govt balances 0 here if you already upload them in <code>data/inbox/other_investments.csv</code> to avoid double-counting.</p>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Goals, Liabilities &amp; Broker PAN Mapping (JSON)</h2>
+          <p class="card-sub">Edit goals, liabilities, children, or <code>broker_tax_buckets</code> (e.g. map <code>"Zerodha": "Self (Primary PAN)"</code> or <code>"Zerodha (SPOUSE02)": "Spouse (Separate PAN)"</code>) and click Save.</p>
+        </div>
+        <button type="button" class="btn btn-dark" onclick="saveRawJson()">Save Full JSON Config</button>
+      </div>
+      <div class="grid-2" style="margin-bottom:0">
+        <div>
+          <label class="muted"><strong>user_profile.json</strong> (Goals, Loans, Children, Broker Tax Buckets)</label>
+          <textarea id="raw-profile-json" style="width:100%;min-height:360px;font-family:monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:6px">{_e(profile_json_pretty)}</textarea>
+        </div>
+        <div>
+          <label class="muted"><strong>other_assets.json</strong> (Govt Balances, Real Estate, Planned Purchases)</label>
+          <textarea id="raw-assets-json" style="width:100%;min-height:360px;font-family:monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:6px">{_e(assets_json_pretty)}</textarea>
+        </div>
+      </div>
+    </section>
+    """
+
+    extra_js = r"""
+    async function postConfig(profileObj, assetsObj) {
+      showToast('Saving configuration...');
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: profileObj, other_assets: assetsObj }),
+      });
+      const out = await res.json();
+      if (!res.ok || !out.ok) throw new Error(out.error || 'Save failed');
+      showToast('Saved! Reloading dashboard...');
+      setTimeout(() => window.location.href = '/', 600);
+    }
+
+    async function saveProfileForm() {
+      try {
+        const profile = JSON.parse(document.getElementById('raw-profile-json').value);
+        const assets = JSON.parse(document.getElementById('raw-assets-json').value);
+        profile.investor = profile.investor || {};
+        profile.investor.name = document.getElementById('inv-name').value.trim();
+        profile.investor.dob = document.getElementById('inv-dob').value.trim();
+        profile.investor.retirement_age = parseFloat(document.getElementById('inv-ret').value || '60');
+        profile.investor.monthly_surplus = parseFloat(document.getElementById('inv-surplus').value || '0');
+        profile.investor.tax_regime = document.getElementById('inv-regime').value.trim() || 'new';
+        profile.investor.tax_slab_pct = parseFloat(document.getElementById('inv-slab').value || '30');
+        profile.investor.annual_ltcg_exempt_limit = parseFloat(document.getElementById('inv-ltcg').value || '125000');
+        profile.investor.min_emergency_buffer = parseFloat(document.getElementById('inv-emerg').value || '1000000');
+        profile.investor.liquid_cash_and_savings = parseFloat(document.getElementById('inv-cash').value || '0');
+        profile.corporate_nps = profile.corporate_nps || {};
+        profile.corporate_nps.enrolled = document.getElementById('nps-enrolled').value === 'true';
+        profile.spouse = profile.spouse || {};
+        profile.spouse.tax_slab_pct = parseFloat(document.getElementById('sp-slab').value || '0');
+        profile.spouse.liquid_cash_and_savings = parseFloat(document.getElementById('sp-cash').value || '0');
+        assets.fixed_income_govt = assets.fixed_income_govt || {};
+        assets.fixed_income_govt.epf_balance = parseFloat(document.getElementById('g-epf').value || '0');
+        assets.fixed_income_govt.ppf_balance = parseFloat(document.getElementById('g-ppf').value || '0');
+        assets.fixed_income_govt.nps_balance = parseFloat(document.getElementById('g-nps').value || '0');
+        assets.fixed_income_govt.ssy_balance = parseFloat(document.getElementById('g-ssy').value || '0');
+        await postConfig(profile, assets);
+      } catch (err) {
+        showToast('Save error: ' + err.message, 6000);
+      }
+    }
+
+    async function saveRawJson() {
+      try {
+        const profile = JSON.parse(document.getElementById('raw-profile-json').value);
+        const assets = JSON.parse(document.getElementById('raw-assets-json').value);
+        await postConfig(profile, assets);
+      } catch (err) {
+        showToast('JSON parse/save error: ' + err.message, 6000);
+      }
+    }
+    """
+    return _render_shell("Profile & Goals Setup", "settings", ref_date, body, extra_js=extra_js)

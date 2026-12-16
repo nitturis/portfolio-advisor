@@ -1,0 +1,1700 @@
+from datetime import date
+import math
+import os
+import shutil
+
+import pandas as pd
+
+from src.analytics.engine import (
+    _allocate_goal_sips,
+    _build_fd_maturity_alerts,
+    _build_fy_start_alerts,
+    _build_idle_liquidity_alerts,
+    _build_rebalance_window_alerts,
+    _upcoming_purchases,
+    compute_age,
+)
+from src.ingest.fundamentals import assess_stock_signal
+from src.ingest.market_data import is_mutual_fund_row
+
+DEFAULT_TAX_BUCKETS = {
+    "ICICI Direct": "Self (Primary PAN)",
+    "Zerodha": "Self (Primary PAN)",
+}
+
+
+def get_tax_bucket(broker: str, profile: dict) -> str:
+    buckets = profile.get("broker_tax_buckets") or DEFAULT_TAX_BUCKETS
+    if broker in buckets:
+        return buckets[broker]
+    if str(broker).startswith("Zerodha") and "Zerodha" in buckets:
+        return buckets["Zerodha"]
+    return buckets.get(broker, "Self (Primary PAN)")
+
+
+def is_spouse_bucket(broker: str, profile: dict) -> bool:
+    bucket = get_tax_bucket(broker, profile).lower()
+    return "spouse" in bucket or "wife" in bucket
+
+
+def short_bucket_label(broker: str, profile: dict) -> str:
+    owner = "Spouse" if is_spouse_bucket(broker, profile) else "Self"
+    short_brk = "ICICI" if "icici" in broker.lower() else broker
+    return f"{owner} ({short_brk})"
+
+
+def _format_tax_buckets_banner(brokers: list[str], profile: dict) -> str:
+    if not brokers:
+        buckets = profile.get("broker_tax_buckets") or DEFAULT_TAX_BUCKETS
+        pairs = [f"`{k}` = **{v}**" for k, v in buckets.items()]
+    else:
+        pairs = [f"`{b}` = **{get_tax_bucket(b, profile)}**" for b in sorted(set(brokers))]
+    return "> **Tax Buckets:** " + " | ".join(pairs)
+
+
+def _md_cell(text: object) -> str:
+    """Escape pipes and newlines so values never break Markdown table columns."""
+    return str(text).replace("|", " · ").replace("\n", " ").strip()
+
+
+def plan_cross_account_exits(
+    holdings: pd.DataFrame,
+    fundamentals: dict[str, dict] | None,
+    profile: dict,
+) -> list[dict]:
+    """Build share-level exit/trim plans for stocks held across multiple broker accounts."""
+    if holdings.empty:
+        return []
+
+    eq = holdings[holdings["asset_class"] == "Direct Equity"]
+    if eq.empty:
+        return []
+
+    fund_map = fundamentals or {}
+    plans: list[dict] = []
+
+    for sym, grp in eq.groupby("symbol"):
+        brokers = sorted(grp["broker"].unique())
+        if len(brokers) < 2:
+            continue
+
+        by_broker = {}
+        for _, r in grp.iterrows():
+            by_broker[r["broker"]] = {
+                "broker": str(r["broker"]),
+                "is_spouse": is_spouse_bucket(str(r["broker"]), profile),
+                "qty": float(r["qty"]),
+                "avg": float(r["avg_price"]),
+                "ltp": float(r["current_price"]),
+                "val": float(r["current_value"]),
+                "pnl": float(r["unrealized_pnl"]),
+            }
+
+        self_legs = [v for v in by_broker.values() if not v["is_spouse"]]
+        spouse_legs = [v for v in by_broker.values() if v["is_spouse"]]
+        self_leg = self_legs[0] if self_legs else None
+        spouse_leg = spouse_legs[0] if spouse_legs else None
+
+        tot_val = grp["current_value"].sum()
+        tot_pnl = grp["unrealized_pnl"].sum()
+        sig = assess_stock_signal(fund_map.get(sym), is_loss=(tot_pnl < 0), is_micro=(tot_val < 25000))
+        score = sig["score"]
+
+        action = "HOLD BOTH"
+        sell_broker = "-"
+        sell_broker_raw = "-"
+        sell_qty = 0
+        part_qty = 0
+        rationale = "Strong fundamentals across separate accounts."
+
+        if self_leg and spouse_leg:
+            s_brk = self_leg["broker"]
+            w_brk = spouse_leg["broker"]
+            s_qty = int(round(self_leg["qty"]))
+            w_qty = int(round(spouse_leg["qty"]))
+            s_val, s_pnl = self_leg["val"], self_leg["pnl"]
+            w_val, w_pnl = spouse_leg["val"], spouse_leg["pnl"]
+
+            if score is not None and score <= 1:
+                if w_pnl < 0 <= s_pnl:
+                    action = "EXIT SPOUSE LOSS LEG"
+                    sell_broker_raw = w_brk
+                    sell_broker = f"{w_brk} (Spouse)"
+                    sell_qty = w_qty
+                    part_qty = math.ceil(w_qty / 2)
+                    rationale = (
+                        f"Sell {w_qty} in {w_brk} to harvest Rs. {w_pnl:,.0f} loss in Spouse PAN "
+                        f"(or {part_qty} for 50% trim)."
+                    )
+                elif s_pnl < 0:
+                    action = "EXIT SELF LOSS LEG"
+                    sell_broker_raw = s_brk
+                    sell_broker = f"{s_brk} (Self)"
+                    sell_qty = s_qty
+                    part_qty = math.ceil(s_qty / 2)
+                    rationale = (
+                        f"Sell {s_qty} in {s_brk} to harvest Rs. {s_pnl:,.0f} loss in Self PAN "
+                        f"(or {part_qty} for 50% trim)."
+                    )
+                else:
+                    action = "PART-EXIT 50% SELF"
+                    sell_broker_raw = s_brk
+                    sell_broker = f"{s_brk} (Self)"
+                    sell_qty = math.ceil(s_qty / 2)
+                    part_qty = sell_qty
+                    rationale = f"Trim {sell_qty}/{s_qty} in {s_brk} (Self) to reduce neutral/weak exposure."
+            elif s_val < 25000 and w_val < 25000 and s_pnl < 0 and w_pnl < 0:
+                action = "CONSOLIDATE / HARVEST SELF"
+                sell_broker_raw = s_brk
+                sell_broker = f"{s_brk} (Self)"
+                sell_qty = s_qty
+                part_qty = math.ceil(s_qty / 2)
+                rationale = (
+                    f"Both < Rs. 25k & in loss; sell {s_qty} in {s_brk} (Rs. {s_pnl:,.0f} Self loss), "
+                    f"keep {w_qty} in {w_brk}."
+                )
+            elif (
+                s_val < 25000
+                or abs(s_pnl) < 500
+                or (w_val > 0 and s_val <= 0.35 * w_val)
+            ):
+                action = "EXIT SELF STUB (OPTIONAL)"
+                sell_broker_raw = s_brk
+                sell_broker = f"{s_brk} (Self)"
+                sell_qty = s_qty
+                part_qty = math.ceil(s_qty / 2)
+                rationale = (
+                    f"Keep low-cost {w_brk} ({w_qty} sh, Rs. {w_pnl:+,.0f}). "
+                    f"Sell {s_qty} {s_brk} stub (tax P&L Rs. {s_pnl:+,.0f}) if trimming equity."
+                )
+            else:
+                action = "HOLD BOTH"
+                sell_broker_raw = s_brk
+                sell_broker = f"{s_brk} (Self)"
+                sell_qty = 0
+                part_qty = math.ceil(s_qty / 2)
+                rationale = (
+                    f"Meaningful size in both PANs; hold both "
+                    f"(or sell {part_qty}/{s_qty} in {s_brk} if trimming)."
+                )
+        elif len(self_legs) >= 2 or len(spouse_legs) >= 2:
+            # Same-PAN multi-broker duplicate: consolidate smaller leg into larger core
+            legs_sorted = sorted(by_broker.values(), key=lambda x: x["val"])
+            small_leg = legs_sorted[0]
+            large_leg = legs_sorted[-1]
+            sm_qty = int(round(small_leg["qty"]))
+            action = "CONSOLIDATE SAME-PAN STUB"
+            sell_broker_raw = small_leg["broker"]
+            sell_broker = short_bucket_label(small_leg["broker"], profile)
+            sell_qty = sm_qty
+            part_qty = math.ceil(sm_qty / 2)
+            self_leg = small_leg
+            spouse_leg = large_leg
+            rationale = (
+                f"Same-PAN overlap: consolidate smaller {small_leg['broker']} lot ({sm_qty} sh) "
+                f"with {large_leg['broker']} ({int(round(large_leg['qty']))} sh)."
+            )
+
+        plans.append({
+            "symbol": sym,
+            "self_leg": self_leg,
+            "spouse_leg": spouse_leg,
+            "tot_val": tot_val,
+            "tot_pnl": tot_pnl,
+            "signal": sig,
+            "action": action,
+            "sell_broker": sell_broker,
+            "sell_broker_raw": sell_broker_raw,
+            "sell_qty": sell_qty,
+            "part_qty": part_qty,
+            "rationale": rationale,
+        })
+
+    return plans
+
+
+def plan_mf_switches(
+    holdings: pd.DataFrame,
+    profile: dict,
+    ledger_stats: dict | None = None,
+) -> dict:
+    """Calculate exact Regular-to-Direct MF switch units within Self PAN LTCG budget."""
+    inv = profile.get("investor", {})
+    annual_limit = float(inv.get("annual_ltcg_exempt_limit", 125000))
+    manual_realized = max(0.0, float(inv.get("realized_ltcg_fy", 0)))
+    lsum = (ledger_stats or {}).get("summary", {}) if (ledger_stats or {}).get("available") else {}
+    ledger_fy_ltcg = float(lsum.get("fy_realized_ltcg", 0.0)) if lsum else 0.0
+    ledger_fy_stcg = float(lsum.get("fy_realized_stcg", 0.0)) if lsum else 0.0
+    already_realized = max(manual_realized, ledger_fy_ltcg)
+    ltcg_limit = max(0.0, annual_limit - already_realized)
+
+    if holdings.empty:
+        return {
+            "loss_exits": [],
+            "equity_switches": [],
+            "debt_regular": [],
+            "direct_mfs": [],
+            "ltcg_limit": ltcg_limit,
+            "ltcg_used": 0.0,
+            "loss_offset_created": 0.0,
+            "deferred_equity_val": 0.0,
+            "ledger_fy_ltcg": ledger_fy_ltcg,
+            "ledger_fy_stcg": ledger_fy_stcg,
+            "fy_label": (ledger_stats or {}).get("fy_label", ""),
+        }
+
+    mf_mask = holdings.apply(is_mutual_fund_row, axis=1)
+    mfs = holdings[mf_mask].copy()
+    reg = mfs[mfs["plan_type"] == "Regular"].copy()
+    direct = mfs[mfs["plan_type"] == "Direct"].copy()
+
+    loss_exits = []
+    debt_regular = []
+    equity_gain_candidates = []
+    loss_offset_created = 0.0
+
+    for _, r in reg.iterrows():
+        qty = float(r["qty"])
+        nav = float(r["current_price"])
+        avg = float(r["avg_price"])
+        val = float(r["current_value"])
+        pnl = float(r["unrealized_pnl"])
+        asset_cls = str(r["asset_class"])
+
+        entry = {
+            "name": r["name"],
+            "asset_class": asset_cls,
+            "units": qty,
+            "avg_nav": avg,
+            "cur_nav": nav,
+            "value": val,
+            "pnl": pnl,
+            "annual_trail_fee": val * 0.009,
+        }
+
+        if pnl < 0:
+            entry["switch_units"] = qty
+            entry["switch_value"] = val
+            entry["est_gain"] = pnl
+            loss_exits.append(entry)
+            loss_offset_created += abs(pnl)
+        elif asset_cls == "Debt MF":
+            debt_regular.append(entry)
+        else:
+            gain_ratio = (pnl / val) if val > 0 else 1.0
+            entry["gain_per_unit"] = max(0.0, nav - avg)
+            entry["gain_ratio"] = gain_ratio
+            equity_gain_candidates.append(entry)
+
+    equity_gain_candidates.sort(key=lambda x: x["gain_ratio"])
+
+    remaining_ltcg = ltcg_limit
+    ltcg_used = 0.0
+    deferred_equity_val = 0.0
+    equity_switches = []
+
+    for item in equity_gain_candidates:
+        pnl = item["pnl"]
+        val = item["value"]
+        units = item["units"]
+        nav = item["cur_nav"]
+        gpu = item["gain_per_unit"]
+
+        if remaining_ltcg <= 1.0:
+            switch_units = 0.0
+            switch_val = 0.0
+            est_gain = 0.0
+            status = "DEFER TO NEXT FY"
+        elif pnl <= remaining_ltcg:
+            switch_units = units
+            switch_val = val
+            est_gain = pnl
+            remaining_ltcg -= pnl
+            ltcg_used += pnl
+            status = "FULL SWITCH NOW"
+        elif gpu > 0 and nav > 0:
+            switch_units = round(min(units, remaining_ltcg / gpu), 3)
+            switch_val = switch_units * nav
+            est_gain = switch_units * gpu
+            ltcg_used += est_gain
+            remaining_ltcg = max(0.0, remaining_ltcg - est_gain)
+            status = "PART SWITCH NOW"
+        else:
+            switch_units = 0.0
+            switch_val = 0.0
+            est_gain = 0.0
+            status = "DEFER TO NEXT FY"
+
+        rem_val = max(0.0, val - switch_val)
+        deferred_equity_val += rem_val
+
+        equity_switches.append({
+            **item,
+            "switch_units": switch_units,
+            "switch_value": switch_val,
+            "est_gain": est_gain,
+            "remaining_value": rem_val,
+            "status": status,
+        })
+
+    direct_list = []
+    for _, r in direct.iterrows():
+        direct_list.append({
+            "name": r["name"],
+            "asset_class": r["asset_class"],
+            "units": float(r["qty"]),
+            "avg_nav": float(r["avg_price"]),
+            "cur_nav": float(r["current_price"]),
+            "value": float(r["current_value"]),
+            "pnl": float(r["unrealized_pnl"]),
+        })
+
+    return {
+        "loss_exits": loss_exits,
+        "equity_switches": equity_switches,
+        "debt_regular": debt_regular,
+        "direct_mfs": direct_list,
+        "ltcg_limit": ltcg_limit,
+        "ltcg_used": ltcg_used,
+        "loss_offset_created": loss_offset_created,
+        "deferred_equity_val": deferred_equity_val,
+        "ledger_fy_ltcg": ledger_fy_ltcg,
+        "ledger_fy_stcg": ledger_fy_stcg,
+        "fy_label": (ledger_stats or {}).get("fy_label", ""),
+    }
+
+
+def _classify_micro_stocks(
+    grouped: pd.DataFrame, fund_map: dict[str, dict], profile: dict
+) -> tuple[list[dict], list[dict]]:
+    """Classify < Rs. 25k Direct Equity positions with exact sell/part-exit share counts."""
+    micro = grouped[(grouped["asset"] == "Direct Equity") & (grouped["val"] < 25000)]
+    loss_rows: list[dict] = []
+    gain_rows: list[dict] = []
+
+    for _, r in micro.iterrows():
+        sym = r["symbol"]
+        qty = int(round(float(r["qty"])))
+        val = float(r["val"])
+        pnl = float(r["pnl"])
+        broker = r["broker"]
+        is_loss = pnl < 0
+        sig = assess_stock_signal(fund_map.get(sym), is_loss=is_loss, is_micro=True)
+        verdict = sig["verdict"]
+
+        if is_loss:
+            if "HARVEST / EXIT" in verdict or "TAX-LOSS HARVEST" in verdict:
+                sell_qty = qty
+            elif "REVIEW / TRIM" in verdict:
+                sell_qty = math.ceil(qty / 2)
+            else:
+                sell_qty = 0
+            loss_rows.append({
+                "symbol": sym,
+                "broker": broker,
+                "bucket": get_tax_bucket(broker, profile),
+                "qty": qty,
+                "sell_qty": sell_qty,
+                "ltp": float(r["ltp"]),
+                "val": val,
+                "pnl": pnl,
+                "est_loss_booked": pnl * (sell_qty / qty) if qty > 0 else 0.0,
+                "verdict": verdict,
+                "summary": sig["summary"],
+            })
+        else:
+            sell_qty = qty if "PRUNE / EXIT" in verdict else 0
+            gain_rows.append({
+                "symbol": sym,
+                "broker": broker,
+                "bucket": get_tax_bucket(broker, profile),
+                "qty": qty,
+                "sell_qty": sell_qty,
+                "ltp": float(r["ltp"]),
+                "val": val,
+                "pnl": pnl,
+                "verdict": verdict,
+                "summary": sig["summary"],
+            })
+
+    loss_rows.sort(key=lambda x: x["pnl"])
+    gain_rows.sort(key=lambda x: x["val"])
+    return loss_rows, gain_rows
+
+
+def _fifo_tax_info(sym: str, broker: str, ledger_per_sym: dict[str, dict]) -> dict:
+    if broker != "ICICI Direct":
+        return {"tax_lot_note": "", "ltcg_qty": 0, "stcg_qty": 0, "is_sip_active": False}
+    info = ledger_per_sym.get(str(sym).upper())
+    if not info:
+        return {"tax_lot_note": "", "ltcg_qty": 0, "stcg_qty": 0, "is_sip_active": False}
+    ltcg_q = int(info.get("ltcg_qty", 0))
+    stcg_q = int(info.get("stcg_qty", 0))
+    parts = []
+    if ltcg_q > 0:
+        parts.append(f"LTCG {ltcg_q}")
+    if stcg_q > 0:
+        parts.append(f"STCG {stcg_q}")
+    if info.get("is_sip_active"):
+        parts.append("ICICI SIP")
+    return {
+        "tax_lot_note": " · ".join(parts),
+        "ltcg_qty": ltcg_q,
+        "stcg_qty": stcg_q,
+        "is_sip_active": bool(info.get("is_sip_active")),
+    }
+
+
+def build_stocks_data(
+    holdings: pd.DataFrame,
+    profile: dict,
+    ref_date: date,
+    fundamentals: dict[str, dict] | None = None,
+    investable_net_worth: float | None = None,
+    ledger_stats: dict | None = None,
+) -> dict:
+    """Compute structured Stocks & ETFs recommendations, guardrails, and broker action payloads."""
+    if holdings.empty:
+        return {"ref_date": str(ref_date), "empty": True, "reason": "No holdings found."}
+
+    eq = holdings[~holdings.apply(is_mutual_fund_row, axis=1)].copy()
+    if eq.empty:
+        return {"ref_date": str(ref_date), "empty": True, "reason": "No Stock/ETF holdings found."}
+
+    fund_map = fundamentals or {}
+    ledger_per_sym = (ledger_stats or {}).get("per_symbol", {}) if (ledger_stats or {}).get("available") else {}
+    cross_plans_raw = plan_cross_account_exits(holdings, fund_map, profile)
+    dup_syms = {p["symbol"] for p in cross_plans_raw}
+
+    per_acct = eq.groupby(["symbol", "broker"]).agg(
+        qty=("qty", "sum"),
+        ltp=("current_price", "first"),
+        val=("current_value", "sum"),
+        pnl=("unrealized_pnl", "sum"),
+        asset=("asset_class", "first"),
+    ).reset_index()
+
+    non_dup = per_acct[~per_acct["symbol"].isin(dup_syms)]
+    loss_tails_raw, micro_gains_raw = _classify_micro_stocks(non_dup, fund_map, profile)
+
+    direct_eq_only = eq[eq["asset_class"] == "Direct Equity"]
+    unique_eq_count = int(direct_eq_only["symbol"].nunique())
+    net_worth_base = float(investable_net_worth or holdings["current_value"].sum() or 0.0)
+    by_sym_eq = direct_eq_only.groupby("symbol").agg(
+        val=("current_value", "sum"),
+        ltp=("current_price", "first"),
+    ).reset_index()
+
+    core = non_dup[non_dup["val"] >= 25000].sort_values("val", ascending=False)
+    full_exit_syms: set[str] = set()
+    pre_exit_candidates: list[tuple[str, str, str]] = []
+
+    cross_accounts: list[dict] = []
+    for p in cross_plans_raw:
+        s = p["self_leg"]
+        w = p["spouse_leg"]
+        sell_ltp = float((p["spouse_leg"] or {}).get("ltp") or (s or {}).get("ltp") or 0.0) if is_spouse_bucket(p.get("sell_broker_raw", ""), profile) else float((s or {}).get("ltp") or (w or {}).get("ltp") or 0.0)
+        if p["sell_qty"] > 0:
+            sell_amt = p["sell_qty"] * sell_ltp
+            action_kind = "TRIM" if "PART-EXIT" in p["action"] else "SELL"
+            sell_note = f"**SELL {p['sell_qty']}** (~Rs. {sell_amt:,.0f} · {p['sell_broker']})"
+            pre_exit_candidates.append((p["symbol"], p["action"], p["rationale"]))
+            target_broker = p.get("sell_broker_raw", "-") if p.get("sell_broker_raw", "-") != "-" else ("Zerodha" if "Zerodha" in p["sell_broker"] else "ICICI Direct")
+            order_qty = p["sell_qty"]
+        else:
+            part_amt = p["part_qty"] * (s["ltp"] if s else 0.0)
+            sell_amt = part_amt
+            action_kind = "HOLD"
+            primary_brk = s.get("broker", "Primary") if s else "Primary"
+            sell_note = f"**HOLD** (opt. trim {p['part_qty']} sh / ~Rs. {part_amt:,.0f} {primary_brk})"
+            target_broker = primary_brk
+            order_qty = p["part_qty"]
+
+        self_tax_broker = s.get("broker", "ICICI Direct") if s else "ICICI Direct"
+        self_tax = _fifo_tax_info(p["symbol"], self_tax_broker, ledger_per_sym)
+        cross_accounts.append({
+            **p,
+            "s_str": f"{s['qty']:.0f} / Rs. {s['val']:,.0f} / Rs. {s['pnl']:+,.0f}" if s else "-",
+            "w_str": f"{w['qty']:.0f} / Rs. {w['val']:,.0f} / Rs. {w['pnl']:+,.0f}" if w else "-",
+            "sell_ltp": sell_ltp,
+            "sell_amt": sell_amt,
+            "sell_note": sell_note,
+            "action_kind": action_kind,
+            "target_broker": target_broker,
+            "order_qty": order_qty,
+            **self_tax,
+        })
+
+    loss_by_bucket: dict[str, float] = {}
+    loss_tails: list[dict] = []
+    for r in loss_tails_raw:
+        b_short = short_bucket_label(str(r["broker"]), profile)
+        if r["sell_qty"] > 0:
+            sell_amt = r["sell_qty"] * r["ltp"]
+            action_cell = f"**SELL {r['sell_qty']}/{r['qty']}** (~Rs. {sell_amt:,.0f})"
+            loss_by_bucket[r["broker"]] = loss_by_bucket.get(r["broker"], 0.0) + r["est_loss_booked"]
+            act = "HARVEST / EXIT" if r["sell_qty"] == r["qty"] else "REVIEW / TRIM (50%)"
+            action_kind = "SELL" if r["sell_qty"] == r["qty"] else "TRIM"
+            pre_exit_candidates.append((r["symbol"], act, r["summary"]))
+            if r["sell_qty"] == r["qty"]:
+                full_exit_syms.add(r["symbol"])
+        else:
+            sell_amt = 0.0
+            action_cell = f"**HOLD** (0/{r['qty']} sell)"
+            action_kind = "HOLD"
+        tax_info = _fifo_tax_info(r["symbol"], r["broker"], ledger_per_sym)
+        loss_tails.append({
+            **r,
+            "b_short": b_short,
+            "sell_amt": sell_amt,
+            "action_cell": action_cell,
+            "action_kind": action_kind,
+            **tax_info,
+        })
+
+    micro_gains: list[dict] = []
+    for r in micro_gains_raw:
+        b_short = short_bucket_label(str(r["broker"]), profile)
+        if r["sell_qty"] > 0:
+            sell_amt = r["sell_qty"] * r["ltp"]
+            topup_amt = 0.0
+            topup_sh = 0
+            action_cell = f"**SELL {r['sell_qty']}/{r['qty']}** (~Rs. {sell_amt:,.0f})"
+            action_kind = "SELL"
+            pre_exit_candidates.append((r["symbol"], "PRUNE / EXIT", r["summary"]))
+            full_exit_syms.add(r["symbol"])
+        else:
+            sell_amt = 0.0
+            topup_amt = max(0.0, 25000.0 - r["val"])
+            topup_sh = math.ceil(topup_amt / r["ltp"]) if r["ltp"] > 0 else 0
+            action_cell = f"**HOLD** (or **INVEST +Rs. {topup_amt:,.0f}** / ~{topup_sh} sh in Direct/Zerodha)"
+            action_kind = "INVEST"
+        tax_info = _fifo_tax_info(r["symbol"], r["broker"], ledger_per_sym)
+        micro_gains.append({
+            **r,
+            "b_short": b_short,
+            "sell_amt": sell_amt,
+            "topup_amt": topup_amt,
+            "topup_sh": topup_sh,
+            "action_cell": action_cell,
+            "action_kind": action_kind,
+            **tax_info,
+        })
+
+    core_positions: list[dict] = []
+    for _, r in core.iterrows():
+        b_short = short_bucket_label(str(r["broker"]), profile)
+        sym = r["symbol"]
+        qty = int(round(float(r["qty"])))
+        ltp = float(r["ltp"])
+        val = float(r["val"])
+        pnl = float(r["pnl"])
+        fund = fund_map.get(sym)
+        sell_qty = 0
+        sell_amt = 0.0
+
+        if r["asset"] != "Direct Equity":
+            rec = f"**HOLD** ({qty} sh · Core Diversifier/Index)"
+            verdict = "ETF / Index"
+            summary = ""
+            sig_str = "[ETF / Index]"
+            action_kind = "HOLD"
+        else:
+            sig = assess_stock_signal(fund, is_loss=(pnl < 0), is_micro=False)
+            verdict = sig["verdict"]
+            summary = sig["summary"]
+            sig_str = _md_cell(f"[{verdict}] {summary}")
+            pe = (fund or {}).get("pe")
+            dd = (fund or {}).get("pct_from_52w_high")
+            if "WATCH / WEAK" in verdict and pnl < 0:
+                rec = f"**SELL ALL {qty}/{qty}** (Rs. {val:,.0f} · Harvest Loss)"
+                action_kind = "SELL"
+                sell_qty = qty
+                sell_amt = val
+                full_exit_syms.add(sym)
+                pre_exit_candidates.append((sym, "SELL ALL (Weak/Loss)", summary))
+            elif fund and fund.get("eps_negative"):
+                rec = f"**SELL ALL {qty}/{qty}** (Rs. {val:,.0f} · Reallocate in {b_short.split()[0]})"
+                action_kind = "SELL"
+                sell_qty = qty
+                sell_amt = val
+                full_exit_syms.add(sym)
+                pre_exit_candidates.append((sym, "SELL ALL (NegEPS)", summary))
+            elif pe is not None and pe > 65 and (dd is None or dd > -10.0) and pnl > 15000:
+                trim_qty = max(1, math.ceil(qty * 0.25))
+                trim_val = trim_qty * ltp
+                rec = f"**HOLD / PART-TRIM {trim_qty}/{qty}** (~Rs. {trim_val:,.0f} · Rich P/E near peak)"
+                action_kind = "TRIM"
+                sell_qty = trim_qty
+                sell_amt = trim_val
+                pre_exit_candidates.append((sym, f"PART-TRIM {trim_qty}/{qty}", summary))
+            elif "WATCH / WEAK" in verdict:
+                rec = f"**SELL / VERIFY {qty}/{qty}** (Rs. {val:,.0f})"
+                action_kind = "SELL"
+                sell_qty = qty
+                sell_amt = val
+                pre_exit_candidates.append((sym, "SELL / VERIFY (Weak)", summary))
+            else:
+                rec = f"**HOLD** ({qty} sh)"
+                action_kind = "HOLD"
+
+        tax_info = _fifo_tax_info(sym, r["broker"], ledger_per_sym)
+        core_positions.append({
+            "symbol": sym,
+            "broker": r["broker"],
+            "b_short": b_short,
+            "asset": r["asset"],
+            "qty": qty,
+            "ltp": ltp,
+            "val": val,
+            "pnl": pnl,
+            "rec": rec,
+            "verdict": verdict,
+            "summary": summary,
+            "sig_str": sig_str,
+            "action_kind": action_kind,
+            "sell_qty": sell_qty,
+            "sell_amt": sell_amt,
+            **tax_info,
+        })
+
+    conc_alerts: list[dict] = []
+    conc_hits = (
+        by_sym_eq[by_sym_eq["val"] > 0.08 * net_worth_base].sort_values("val", ascending=False)
+        if net_worth_base > 0
+        else pd.DataFrame()
+    )
+    if not conc_hits.empty:
+        for _, c_row in conc_hits.iterrows():
+            excess = float(c_row["val"]) - 0.08 * net_worth_base
+            trim_sh = math.ceil(excess / float(c_row["ltp"])) if float(c_row["ltp"]) > 0 else 0
+            pct_nw = float(c_row["val"]) / net_worth_base * 100.0
+            conc_alerts.append({
+                "symbol": str(c_row["symbol"]),
+                "pct_nw": pct_nw,
+                "val": float(c_row["val"]),
+                "trim_sh": trim_sh,
+                "excess": excess,
+            })
+
+    top_holding = None
+    if not by_sym_eq.empty and net_worth_base > 0:
+        top_row = by_sym_eq.sort_values("val", ascending=False).iloc[0]
+        top_holding = {
+            "symbol": str(top_row["symbol"]),
+            "pct_nw": float(top_row["val"]) / net_worth_base * 100.0,
+            "val": float(top_row["val"]),
+        }
+
+    pre_exit_prompts: list[dict] = []
+    seen_p: set[str] = set()
+    for sym, act, sig_sum in pre_exit_candidates:
+        if sym in seen_p:
+            continue
+        seen_p.add(sym)
+        pre_exit_prompts.append({
+            "symbol": sym,
+            "act": act,
+            "sig_sum": sig_sum,
+            "prompt": (
+                f"Is {sym}'s weakness caused by a temporary industry cycle (with ROCE > 15% and intact market share) "
+                f"or permanent business deterioration? List the 2 quarterly KPIs to verify on Screener/BSE before exiting."
+            ),
+        })
+
+    brokers_present = sorted(holdings["broker"].astype(str).unique())
+    return {
+        "ref_date": str(ref_date),
+        "empty": False,
+        "tax_buckets_banner": _format_tax_buckets_banner(brokers_present, profile),
+        "unique_eq_count": unique_eq_count,
+        "full_exit_count": len(full_exit_syms),
+        "projected_eq_count": unique_eq_count - len(full_exit_syms),
+        "stock_cap_alert": unique_eq_count > 20,
+        "conc_alerts": conc_alerts,
+        "top_holding": top_holding,
+        "cross_accounts": cross_accounts,
+        "loss_tails": loss_tails,
+        "loss_by_bucket": loss_by_bucket,
+        "micro_gains": micro_gains,
+        "core_positions": core_positions,
+        "pre_exit_prompts": pre_exit_prompts,
+    }
+
+
+def build_stocks_report(
+    holdings: pd.DataFrame,
+    profile: dict,
+    ref_date: date,
+    fundamentals: dict[str, dict] | None = None,
+    investable_net_worth: float | None = None,
+    ledger_stats: dict | None = None,
+) -> str:
+    """Build a Markdown Stocks & ETFs action report with IPS guardrails and exact share plans."""
+    data = build_stocks_data(
+        holdings,
+        profile,
+        ref_date,
+        fundamentals=fundamentals,
+        investable_net_worth=investable_net_worth,
+        ledger_stats=ledger_stats,
+    )
+    lines: list[str] = [
+        f"# Stocks & ETFs Action Report ({ref_date})",
+        "",
+        data.get("tax_buckets_banner") or _format_tax_buckets_banner([], profile),
+    ]
+    if data.get("empty"):
+        lines.append(f"\n{data['reason']}")
+        return "\n".join(lines)
+
+    lines.extend(["", "## Portfolio Guardrails (IPS Compliance)", ""])
+    if data["stock_cap_alert"]:
+        lines.append(
+            f"- **[STOCK COUNT CAP ALERT]** You hold **{data['unique_eq_count']}** unique Direct Equity stocks "
+            f"(IPS target: **15–20**). Completing all recommended full exits removes **{data['full_exit_count']}** stocks → **{data['projected_eq_count']}** remaining; "
+            f"pause new stock buys and consolidate remaining micro-lots."
+        )
+    else:
+        lines.append(f"- **Stock Count Cap (`15–20` Target):** Within target (**{data['unique_eq_count']}** unique stocks).")
+
+    if data["conc_alerts"]:
+        for c in data["conc_alerts"]:
+            lines.append(
+                f"- **[CONCENTRATION ALERT (> 8%)]** `{c['symbol']}` is **{c['pct_nw']:.1f}%** of investable assets "
+                f"(Rs. {c['val']:,.0f}); trim **~{c['trim_sh']} shares** (~Rs. {c['excess']:,.0f}) to restore `<= 8%`."
+            )
+    elif data["top_holding"]:
+        top = data["top_holding"]
+        lines.append(
+            f"- **Single-Stock Concentration (`<= 8%` Cap):** Passed — largest Direct Equity `{top['symbol']}` "
+            f"is **{top['pct_nw']:.1f}%** (Rs. {top['val']:,.0f})."
+        )
+
+    cross_accounts = data["cross_accounts"]
+    lines.extend([
+        "",
+        f"## A. Cross-Account Holdings ({len(cross_accounts)} Stocks Across Multiple Accounts)",
+        "",
+        "Keep separate-PAN low-cost core positions untouched unless exiting a weak stock; consolidate small or high-cost primary-account stubs if simplifying.",
+        "",
+        "| Symbol | Primary / Small Leg (Qty / Val / P&L) | Core / Spouse Leg (Qty / Val / P&L) | Action | Sell Qty & Amount | Signals | Rationale |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ])
+    for p in cross_accounts:
+        sig_str = _md_cell(f"[{p['signal']['verdict']}] {p['signal']['summary']}")
+        if p.get("tax_lot_note"):
+            sig_str = _md_cell(f"{sig_str} · ICICI: {p['tax_lot_note']}")
+        lines.append(
+            f"| **{p['symbol']}** | {p['s_str']} | {p['w_str']} | `{p['action']}` | {p['sell_note']} | {sig_str} | {_md_cell(p['rationale'])} |"
+        )
+
+    loss_tails = data["loss_tails"]
+    lines.extend([
+        "",
+        f"## B. Tax-Loss Harvesting & Quality-Dip Review (< Rs. 25k, Loss < 0 | {len(loss_tails)} Non-Overlap Stocks)",
+        "",
+        "| Symbol | Tax Bucket | Qty | Action (Hold / Sell Qty & Amt) | Value (Rs.) | P&L (Rs.) | Verdict | Signals |",
+        "| :--- | :--- | ---: | :--- | ---: | ---: | :--- | :--- |",
+    ])
+    for r in loss_tails:
+        sig_txt = f"{r['summary']} · {r['tax_lot_note']}" if r.get("tax_lot_note") else r["summary"]
+        lines.append(
+            f"| **{r['symbol']}** | {r['b_short']} | {r['qty']} | {r['action_cell']} | {r['val']:,.0f} | "
+            f"{r['pnl']:+,.0f} | **{r['verdict']}** | {_md_cell(sig_txt)} |"
+        )
+
+    loss_by_bucket = data["loss_by_bucket"]
+    bucket_parts = [
+        f"{short_bucket_label(brk, profile)} = **Rs. {amt:,.0f}**"
+        for brk, amt in sorted(loss_by_bucket.items())
+    ] or ["None"]
+    lines.append("")
+    lines.append(
+        "**Harvestable Loss Summary (By Account):** " + " | ".join(bucket_parts)
+    )
+
+    micro_gains = data["micro_gains"]
+    lines.extend([
+        "",
+        f"## C. Non-Loss Micro-Positions (< Rs. 25k, P&L >= 0 | {len(micro_gains)} Non-Overlap Stocks)",
+        "",
+        "| Symbol | Tax Bucket | Qty | Action (Hold / Invest / Sell) | Value (Rs.) | P&L (Rs.) | Verdict | Signals |",
+        "| :--- | :--- | ---: | :--- | ---: | ---: | :--- | :--- |",
+    ])
+    for r in micro_gains:
+        sig_txt = f"{r['summary']} · {r['tax_lot_note']}" if r.get("tax_lot_note") else r["summary"]
+        lines.append(
+            f"| **{r['symbol']}** | {r['b_short']} | {r['qty']} | {r['action_cell']} | {r['val']:,.0f} | "
+            f"{r['pnl']:+,.0f} | **{r['verdict']}** | {_md_cell(sig_txt)} |"
+        )
+
+    core_positions = data["core_positions"]
+    lines.extend([
+        "",
+        f"## D. Core Stock & ETF Positions (>= Rs. 25k, Non-Overlap | {len(core_positions)} Positions)",
+        "",
+        "> **Where to Invest Next?** Pause fresh direct-stock buys while holding > 20 direct stocks or overweight equity; route new SIPs into low-cost Direct Mutual Funds inside each owner's respective PAN account (avoid transferring Self winners to Spouse PAN due to capital-gains tax + Sec 64(1) clubbing).",
+        "",
+        "| Symbol | Tax Bucket | Asset Class | Qty | Value (Rs.) | P&L (Rs.) | Recommendation (Hold / Sell Qty & Amt) | Verdict & Signals |",
+        "| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |",
+    ])
+    for r in core_positions:
+        sig_txt = f"{r['sig_str']} · {r['tax_lot_note']}" if r.get("tax_lot_note") else r["sig_str"]
+        lines.append(
+            f"| **{r['symbol']}** | {r['b_short']} | {r['asset']} | {r['qty']} | "
+            f"{r['val']:,.0f} | {r['pnl']:+,.0f} | {r['rec']} | {_md_cell(sig_txt)} |"
+        )
+
+    if data["pre_exit_prompts"]:
+        lines.extend([
+            "",
+            "## E. Pre-Exit AI Verification Prompts (IPS [1.3.D] — Verify Before Placing Sell Orders)",
+            "",
+            "> Run this quick sanity check on Screener/BSE before selling `REVIEW / TRIM` or `HARVEST / EXIT` positions:",
+            "",
+        ])
+        for p in data["pre_exit_prompts"]:
+            lines.append(
+                f"- **`{p['symbol']}`** (`{p['act']}` · _{_md_cell(p['sig_sum'])}_): \"{p['prompt']}\""
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+def build_tax_playbook(profile: dict) -> tuple[str, list[tuple[str, str]]]:
+    """Generate dynamic tax-saving rules tailored to investor, spouse, and child config."""
+    inv = profile.get("investor", {})
+    slab = int(float(inv.get("tax_slab_pct", 30)))
+    ltcg = float(inv.get("annual_ltcg_exempt_limit", 125000))
+    buckets = profile.get("broker_tax_buckets") or DEFAULT_TAX_BUCKETS
+    has_children = bool(profile.get("children"))
+    spouse_cfg = profile.get("spouse") or {}
+    has_spouse = bool(spouse_cfg) or any("spouse" in str(v).lower() or "wife" in str(v).lower() for v in buckets.values())
+    has_wife_word = any("wife" in str(v).lower() for v in buckets.values())
+
+    rules: list[tuple[str, str]] = [
+        (
+            "Arbitrage & Equity MFs Over Bank FDs",
+            f"For 1–3 yr near-term goals, Direct Arbitrage MFs qualify for Equity LTCG (0% up to Rs. {ltcg:,.0f}/yr) instead of {slab}% slab tax on FD interest.",
+        ),
+        (
+            "Direct Plan Consolidation",
+            f"Switch Regular MFs systematically up to your Rs. {ltcg:,.0f}/yr LTCG exempt ceiling + any realized short/long-term losses to stop recurring ~0.9% annual trail commissions.",
+        ),
+    ]
+    if has_children:
+        rules.extend([
+            (
+                "Minor Clubbing Rule (Sec 64(1A))",
+                "Realized income from minor accounts clubs with the higher-earning parent (the New Tax Regime removes the Rs. 1,500/child exemption). Avoid FDs and IDCW/dividend plans in minor names.",
+            ),
+            (
+                "Growth MFs → Redeem After Age 18",
+                f"Use Growth-option Equity/Aggressive Hybrid MFs in minor folios and redeem after age 18. Post-18 gains are taxed in the child's own PAN (own Rs. {ltcg:,.0f}/yr LTCG exemption + basic slab).",
+            ),
+            (
+                "EEE Debt Shield (PPF / SSY)",
+                "Interest and maturity are 100% tax-free (Sec 10(11)/10(11A)) with zero parent clubbing — ideal for the Debt leg of children's education goals.",
+            ),
+        ])
+    if has_spouse:
+        spouse_lbl = "Wife" if has_wife_word else "Spouse"
+        rules.append((
+            "Spousal Transfer Guard (Sec 64(1))",
+            f"{spouse_lbl} PAN's separate Rs. {ltcg:,.0f}/yr LTCG exemption applies cleanly to investments from her/their own earned income/corpus; direct cash gifts from Self PAN club primary returns back to Self PAN.",
+        ))
+
+    if has_spouse and has_children:
+        heading = "Tax-Saving Playbook for Wife PAN & Kids' Education Accounts" if has_wife_word else "Tax-Saving Playbook (Spouse PAN & Children Accounts)"
+    elif has_spouse:
+        heading = "Tax-Saving Playbook (Self & Spouse PAN)"
+    elif has_children:
+        heading = "Tax-Saving Playbook (Self PAN & Children Accounts)"
+    else:
+        heading = "Tax-Saving Playbook (Direct MFs & Arbitrage)"
+    return heading, rules
+
+
+def build_mutual_funds_data(
+    holdings: pd.DataFrame,
+    profile: dict,
+    ref_date: date,
+    mf_analytics: dict[str, dict] | None = None,
+    ledger_stats: dict | None = None,
+) -> dict:
+    """Compute structured Mutual Funds switch plan, SIP allocation, Varsity audit, and tax playbook."""
+    mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
+    inv = profile.get("investor", {})
+    surplus = float(inv.get("monthly_surplus", 0))
+    reg_items = mf_plan["loss_exits"] + mf_plan["equity_switches"] + mf_plan["debt_regular"]
+    tot_reg_val = sum(x["value"] for x in reg_items)
+    tot_trail = sum(x["annual_trail_fee"] for x in reg_items)
+    tot_sw_val = sum(x["switch_value"] for x in mf_plan["equity_switches"])
+    direct_mfs = sorted(mf_plan["direct_mfs"], key=lambda d: -d["value"])
+    tot_dir_val = sum(x["value"] for x in direct_mfs)
+
+    brokers_present = sorted(holdings["broker"].astype(str).unique()) if not holdings.empty else []
+    tax_playbook_heading, tax_playbook = build_tax_playbook(profile)
+
+    allocations_raw, total_req_sip, unallocated = _allocate_goal_sips(profile.get("goals", []), ref_date, surplus)
+    allocations = [
+        {
+            "label": row["goal"]["label"],
+            "target_year": row["goal"].get("target_year"),
+            "yrs": row["yrs"],
+            "status": row["status"],
+            "alloc_sip": row["alloc_sip"],
+            "req_sip": row["req_sip"],
+            "mix_label": row["mix_label"],
+            "preferred_fund": row["goal"].get("preferred_fund", row["mix_label"]),
+        }
+        for row in allocations_raw
+    ]
+
+    varsity_rows: list[dict] = []
+    if mf_analytics and not holdings.empty:
+        mf_rows = holdings[holdings.apply(is_mutual_fund_row, axis=1)]
+        for _, r in mf_rows.sort_values(["plan_type", "current_value"], ascending=[False, False]).iterrows():
+            m = mf_analytics.get(str(r["name"]).strip().upper())
+            if not m:
+                continue
+            varsity_rows.append({
+                "name": str(r["name"]),
+                "plan_type": str(r["plan_type"]),
+                "isin": str(r.get("isin") or ""),
+                "roll_3y_med": m.get("roll_3y_med"),
+                "roll_3y_min": m.get("roll_3y_min"),
+                "roll_5y_med": m.get("roll_5y_med"),
+                "std_dev_pct": m.get("std_dev_pct"),
+                "sharpe": m.get("sharpe"),
+                "sortino": m.get("sortino"),
+                "up_capture": m.get("up_capture"),
+                "down_capture": m.get("down_capture"),
+                "verdict": m.get("verdict", "N/A"),
+            })
+
+    return {
+        "ref_date": str(ref_date),
+        "surplus": surplus,
+        "tax_slab_pct": inv.get("tax_slab_pct", 30),
+        "reg_count": len(reg_items),
+        "tot_reg_val": tot_reg_val,
+        "tot_trail": tot_trail,
+        "tot_sw_val": tot_sw_val,
+        "tot_dir_val": tot_dir_val,
+        "loss_exits": mf_plan["loss_exits"],
+        "equity_switches": mf_plan["equity_switches"],
+        "debt_regular": mf_plan["debt_regular"],
+        "direct_mfs": direct_mfs,
+        "ltcg_limit": mf_plan["ltcg_limit"],
+        "ltcg_used": mf_plan["ltcg_used"],
+        "deferred_equity_val": mf_plan["deferred_equity_val"],
+        "loss_offset_created": mf_plan["loss_offset_created"],
+        "ledger_fy_ltcg": mf_plan.get("ledger_fy_ltcg", 0.0),
+        "ledger_fy_stcg": mf_plan.get("ledger_fy_stcg", 0.0),
+        "fy_label": mf_plan.get("fy_label", ""),
+        "allocations": allocations,
+        "total_req_sip": total_req_sip,
+        "unallocated": unallocated,
+        "varsity_rows": varsity_rows,
+        "tax_buckets_banner": _format_tax_buckets_banner(brokers_present, profile),
+        "tax_playbook_heading": tax_playbook_heading,
+        "tax_playbook": tax_playbook,
+    }
+
+
+def build_mutual_funds_report(
+    holdings: pd.DataFrame,
+    profile: dict,
+    ref_date: date,
+    mf_analytics: dict[str, dict] | None = None,
+    ledger_stats: dict | None = None,
+) -> str:
+    """Build a Markdown Mutual Funds report with exact switch units and tax-saving guidance."""
+    data = build_mutual_funds_data(
+        holdings, profile, ref_date, mf_analytics=mf_analytics, ledger_stats=ledger_stats
+    )
+    surplus = data["surplus"]
+
+    lines: list[str] = [
+        f"# Mutual Funds Action Report ({ref_date})",
+        "",
+        data["tax_buckets_banner"],
+        "",
+        f"## A. Regular MFs — Switch to Direct ({data['reg_count']} Funds | Total: Rs. {data['tot_reg_val']:,.0f} | Trail Fee: ~Rs. {data['tot_trail']:,.0f}/yr)",
+        "",
+        "### 1. Immediate Loss-Making Switch (0 Tax + Creates Loss Offset)",
+        "",
+    ]
+
+    if data["loss_exits"]:
+        lines.extend([
+            "| Scheme | Units | Cur NAV | Value (Rs.) | Loss (Rs.) | Switch Units | Annual Fee Saved |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for x in data["loss_exits"]:
+            lines.append(
+                f"| {_md_cell(x['name'])} | {x['units']:,.3f} | {x['cur_nav']:.3f} | "
+                f"{x['value']:,.0f} | {x['pnl']:+,.0f} | **{x['switch_units']:,.3f} (ALL)** | ~Rs. {x['annual_trail_fee']:,.0f}/yr |"
+            )
+    else:
+        lines.append("No loss-making Regular MFs found.")
+
+    lines.extend([
+        "",
+        f"### 2. Equity / Hybrid Regular → Direct Tax-Free Switch Plan (Budget: Rs. {data['ltcg_limit']:,.0f} LTCG/yr | FIFO > 12-mo units only)",
+        "",
+        "| Scheme | Total Units | Value (Rs.) | Total P&L (Rs.) | Switch Units | Switch Amt (Rs.) | Est. LTCG (Rs.) | Status |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |",
+    ])
+    for x in data["equity_switches"]:
+        lines.append(
+            f"| {_md_cell(x['name'])} | {x['units']:,.3f} | {x['value']:,.0f} | {x['pnl']:+,.0f} | "
+            f"**{x['switch_units']:,.3f}** | {x['switch_value']:,.0f} | {x['est_gain']:,.0f} | `{x['status']}` |"
+        )
+    lines.extend([
+        "",
+        f"- **This FY Switch Total:** Rs. {data['tot_sw_val']:,.0f} moved to Direct (`LTCG used: Rs. {data['ltcg_used']:,.0f}`) | **Deferred for FY 2027-28:** Rs. {data['deferred_equity_val']:,.0f}",
+    ])
+    if data["loss_offset_created"] > 0:
+        lines.append(
+            f"- **Bonus Tax Room:** Exiting the loss FOF + weak Self tail stocks adds **Rs. {data['loss_offset_created']:,.0f}+** in Self PAN loss offset if you want to switch additional Regular units this FY."
+        )
+
+    lines.extend([
+        "",
+        "### 3. Debt Regular MFs (Slab-Taxed — Not Eligible for Rs. 1.25L Equity LTCG Exemption)",
+        "",
+    ])
+    if data["debt_regular"]:
+        lines.extend([
+            "| Scheme | Units | Value (Rs.) | Unrealized Gain (Rs.) | Tax Treatment |",
+            "| :--- | ---: | ---: | ---: | :--- |",
+        ])
+        for x in data["debt_regular"]:
+            lines.append(
+                f"| {_md_cell(x['name'])} | {x['units']:,.3f} | {x['value']:,.0f} | {x['pnl']:+,.0f} | "
+                f"Taxed at {data['tax_slab_pct']}% slab on redemption; hold unless shifting to Arbitrage/Emergency |"
+            )
+    else:
+        lines.append("None.")
+
+    direct_mfs = data["direct_mfs"]
+    lines.extend([
+        "",
+        f"## B. Direct Plan MFs ({len(direct_mfs)} Funds | Total: Rs. {data['tot_dir_val']:,.0f})",
+        "",
+        "| Scheme | Asset Class | Units | Value (Rs.) | Unrealized P&L (Rs.) |",
+        "| :--- | :--- | ---: | ---: | ---: |",
+    ])
+    for x in direct_mfs:
+        lines.append(
+            f"| {_md_cell(x['name'])} | {x['asset_class']} | {x['units']:,.3f} | {x['value']:,.0f} | {x['pnl']:+,.0f} |"
+        )
+
+    lines.extend([
+        "",
+        f"## C. Monthly SIP Allocation Schedule (Budget: Rs. {surplus:,.0f}/month → Direct MFs)",
+        "",
+    ])
+    if data["total_req_sip"] > surplus:
+        lines.append(
+            f"> **Funding Gap:** Rs. {data['total_req_sip']:,.0f}/mo required vs. Rs. {surplus:,.0f}/mo budget (prioritized by goal rank)."
+        )
+        lines.append("")
+    lines.extend([
+        "| Goal | Status | Suggested SIP | Required SIP | Target Fund / Mix |",
+        "| :--- | :--- | ---: | ---: | :--- |",
+    ])
+    for row in data["allocations"]:
+        lines.append(
+            f"| {_md_cell(row['label'])} | {row['status']} | **Rs. {row['alloc_sip']:,.0f}/mo** | "
+            f"Rs. {row['req_sip']:,.0f}/mo | {_md_cell(row['preferred_fund'])} |"
+        )
+
+    lines.extend(["", f"## D. {data['tax_playbook_heading']}", ""])
+    for idx, (title, desc) in enumerate(data["tax_playbook"], start=1):
+        lines.append(f"{idx}. **{title}:** {desc}")
+
+    if data["varsity_rows"]:
+        lines.extend([
+            "",
+            "## E. Varsity Fund Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)",
+            "",
+            "> Evaluated using Zerodha Varsity Module 11 (`rf = 6.5%`, `120716` UTI Nifty 50 Direct benchmark): prefer **OUTPERFORMER** funds with strong Sortino (`>= 1.0`), `Down Capture <= 95%`, and steady 3Y/5Y rolling CAGR.",
+            "",
+            "| Scheme | Plan | 3Y Roll Med (Min) | 5Y Roll Med | SD % | Sharpe | Sortino | Up / Down Cap | Varsity Verdict |",
+            "| :--- | :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- |",
+        ])
+        for m in data["varsity_rows"]:
+            r3_med = f"{m['roll_3y_med']:.1f}%" if m.get("roll_3y_med") is not None else "N/A"
+            r3_min = f"({m['roll_3y_min']:.1f}%)" if m.get("roll_3y_min") is not None else ""
+            r5_med = f"{m['roll_5y_med']:.1f}%" if m.get("roll_5y_med") is not None else "N/A"
+            sd = f"{m['std_dev_pct']:.1f}%" if m.get("std_dev_pct") is not None else "N/A"
+            sh = f"{m['sharpe']:.2f}" if m.get("sharpe") is not None else "N/A"
+            so = f"{m['sortino']:.2f}" if m.get("sortino") is not None else "N/A"
+            if m.get("up_capture") is not None and m.get("down_capture") is not None:
+                cap = f"{m['up_capture']:.0f}% / {m['down_capture']:.0f}%"
+            else:
+                cap = "-"
+            lines.append(
+                f"| {_md_cell(m['name'])} | {m['plan_type']} | {r3_med} {r3_min} | {r5_med} | "
+                f"{sd} | {sh} | {so} | {cap} | **{m['verdict']}** |"
+            )
+
+    return "\n".join(lines) + "\n"
+
+
+def _summarize_other_investments_df(other_investments: pd.DataFrame | None) -> dict:
+    """Bucket non-broker CSV investments (EPF/PPF/NPS/SSY/Gold/Bonds/Real Estate) safely."""
+    res = {
+        "govt": 0.0,
+        "re_home": 0.0,
+        "re_invest": 0.0,
+        "gold": 0.0,
+        "bonds_other": 0.0,
+        "rows": [],
+    }
+    if other_investments is None or other_investments.empty:
+        return res
+    for _, r in other_investments.iterrows():
+        cat = str(r.get("category", "")).strip()
+        cu = cat.upper()
+        val = float(r.get("current_value", 0.0) or 0.0)
+        if any(k in cu for k in ("EPF", "PPF", "NPS", "SSY")):
+            res["govt"] += val
+        elif "HOME" in cu or "SELF OCCUPIED" in cu or "SELF-OCCUPIED" in cu:
+            res["re_home"] += val
+        elif "REAL ESTATE" in cu or "LAND" in cu or "PLOT" in cu or "PROPERTY" in cu:
+            res["re_invest"] += val
+        elif "SGB" in cu or "GOLD" in cu or "SILVER" in cu:
+            res["gold"] += val
+        else:
+            res["bonds_other"] += val
+        res["rows"].append({
+            "investment_id": str(r.get("investment_id", "")),
+            "holder": str(r.get("holder", "Self")),
+            "category": cat,
+            "name": str(r.get("name", cat)),
+            "invested_amount": float(r.get("invested_amount", 0.0) or 0.0),
+            "current_value": val,
+            "annual_contrib": float(r.get("annual_contrib", 0.0) or 0.0),
+            "monthly_contrib": float(r.get("monthly_contrib", 0.0) or 0.0),
+            "interest_rate": float(r.get("interest_rate", 0.0) or 0.0),
+            "maturity_date": str(r.get("maturity_date", "")),
+            "notes": str(r.get("notes", "")),
+        })
+    return res
+
+
+def build_summary_data(
+    holdings: pd.DataFrame,
+    fds: pd.DataFrame,
+    profile: dict,
+    other_assets: dict,
+    ref_date: date,
+    cadence: str = "all",
+    fundamentals: dict[str, dict] | None = None,
+    ledger_stats: dict | None = None,
+    other_investments: pd.DataFrame | None = None,
+) -> dict:
+    """Compute structured portfolio summary, alerts, hygiene counts, and goal SIP data."""
+    inv = profile.get("investor", {})
+    age = compute_age(inv.get("dob", "1980-01-01"), ref_date)
+    ret_age = inv.get("retirement_age", 60)
+    years_to_retire = max(0.0, ret_age - age)
+    surplus = float(inv.get("monthly_surplus", 0))
+    emergency_min = float(inv.get("min_emergency_buffer", 1000000))
+    ltcg_limit = float(inv.get("annual_ltcg_exempt_limit", 125000))
+    slab_pct = float(inv.get("tax_slab_pct", 30))
+
+    broker_val = float(holdings["current_value"].sum()) if not holdings.empty else 0.0
+    broker_inv = float(holdings["invested_value"].sum()) if not holdings.empty else 0.0
+    broker_pnl = float(holdings["unrealized_pnl"].sum()) if not holdings.empty else 0.0
+    fd_total = float(fds["principal"].sum()) if not fds.empty else 0.0
+    spouse = profile.get("spouse", {})
+    cash_total = (
+        float(inv.get("liquid_cash_and_savings", 0))
+        + float(spouse.get("liquid_cash_and_savings", 0))
+        + fd_total
+    )
+
+    oi_sum = _summarize_other_investments_df(other_investments)
+    govt = other_assets.get("fixed_income_govt", {})
+    govt_total = sum(
+        float(govt.get(k, 0))
+        for k in ["epf_balance", "ppf_balance", "nps_balance", "ssy_balance"]
+    ) + oi_sum["govt"]
+
+    re_list = other_assets.get("real_estate_and_land", [])
+    re_invest_val = sum(float(x.get("current_est_value", 0)) for x in re_list if x.get("type") != "self_occupied") + oi_sum["re_invest"]
+    re_home_val = sum(float(x.get("current_est_value", 0)) for x in re_list if x.get("type") == "self_occupied") + oi_sum["re_home"]
+    total_re_val = re_invest_val + re_home_val
+
+    liabilities = profile.get("liabilities", [])
+    total_debt = sum(float(l.get("outstanding_principal", 0)) for l in liabilities)
+
+    investable_net_worth = (
+        broker_val + cash_total + govt_total + re_invest_val + oi_sum["gold"] + oi_sum["bonds_other"]
+    )
+    total_net_worth = investable_net_worth + re_home_val - total_debt
+
+    broker_breakdown: list[dict] = []
+    if not holdings.empty:
+        for brk, grp in holdings.groupby("broker"):
+            broker_breakdown.append({
+                "broker": str(brk),
+                "val": float(grp["current_value"].sum()),
+                "inv": float(grp["invested_value"].sum()),
+                "pnl": float(grp["unrealized_pnl"].sum()),
+                "positions": int(len(grp)),
+                "tax_bucket": get_tax_bucket(str(brk), profile),
+            })
+
+    by_class = holdings.groupby("asset_class")["current_value"].sum().to_dict() if not holdings.empty else {}
+    by_class["Fixed Deposits & Cash"] = cash_total
+    if govt_total > 0:
+        by_class["EPF / PPF / NPS"] = govt_total
+    if oi_sum["gold"] > 0:
+        by_class["Gold & Silver"] = by_class.get("Gold & Silver", 0.0) + oi_sum["gold"]
+    if oi_sum["bonds_other"] > 0:
+        by_class["Bonds & Other Fixed Income"] = oi_sum["bonds_other"]
+    if re_invest_val > 0:
+        by_class["Investment Land / Property"] = re_invest_val
+
+    asset_allocation = [
+        {
+            "bucket": k,
+            "val": float(v),
+            "pct": (float(v) / investable_net_worth * 100.0) if investable_net_worth else 0.0,
+        }
+        for k, v in sorted(by_class.items(), key=lambda x: -x[1])
+    ]
+
+    lead_yrs = inv.get("glide_path_lead_years", 5)
+    if years_to_retire > lead_yrs:
+        target_eq_pct = min(80.0, max(35.0, 100.0 - age))
+    else:
+        pre_glide_eq = min(80.0, max(35.0, 100.0 - (ret_age - lead_yrs)))
+        target_eq_pct = max(35.0, pre_glide_eq - (lead_yrs - years_to_retire) * 5.0)
+
+    actual_eq_val = (
+        by_class.get("Direct Equity", 0.0)
+        + by_class.get("Equity MF", 0.0)
+        + by_class.get("Equity ETF / Index", 0.0)
+        + 0.70 * by_class.get("Hybrid MF", 0.0)
+    )
+    actual_eq_pct = (actual_eq_val / investable_net_worth * 100.0) if investable_net_worth > 0 else 0.0
+
+    val_basis = "Broker Export"
+    if not holdings.empty and "price_source" in holdings.columns:
+        live_count = int(holdings["price_source"].astype(str).str.startswith(("live:", "cache:")).sum())
+        if live_count > 0:
+            val_basis = f"Market Refresh ({live_count}/{len(holdings)} live/cached, {len(holdings) - live_count} export fallback)"
+
+    upcoming_24m = _upcoming_purchases(other_assets, ref_date, horizon_months=24.0)
+    purchases_24m_total = sum(float(p.get("estimated_cost", 0)) for p, _, _ in upcoming_24m)
+
+    raw_alerts: list[str] = []
+    spouse_slab = float(spouse.get("tax_slab_pct", 0))
+    raw_alerts.extend(
+        _build_fd_maturity_alerts(
+            fds, ref_date, slab_pct, cash_total, emergency_min, liabilities, spouse_slab_pct=spouse_slab
+        )
+    )
+    raw_alerts.extend(_build_idle_liquidity_alerts(cash_total, emergency_min, purchases_24m_total, liabilities))
+    if not holdings.empty:
+        reg_mfs = holdings[holdings["plan_type"] == "Regular"]
+        if not reg_mfs.empty:
+            reg_val = reg_mfs["current_value"].sum()
+            raw_alerts.append(
+                f"  * [REGULAR MF COMMISSION DRAG] Rs. {reg_val:,.0f} sits in {len(reg_mfs)} Regular MFs "
+                f"(~Rs. {reg_val * 0.009:,.0f}/yr trail fee) in Self PAN. See Mutual Funds report for exact switch units."
+            )
+    for p, t_date, mos_left in upcoming_24m:
+        raw_alerts.append(
+            f"  * [PURCHASE GLIDE ALERT - {mos_left:.1f} MOS] '{p['name']}' "
+            f"(Rs. {p['estimated_cost']:,.0f} on {t_date}). Shift to Arbitrage/Liquid fund now."
+        )
+    if total_net_worth > 0 and (total_re_val / total_net_worth) > 0.60:
+        raw_alerts.append(
+            f"  * [ILLIQUIDITY CAP ALERT] Land/Real Estate is {total_re_val / total_net_worth * 100:.0f}% "
+            f"of total net worth (> 60%)."
+        )
+    raw_alerts.extend(_build_rebalance_window_alerts(ref_date, profile, actual_eq_pct, target_eq_pct))
+    raw_alerts.extend(_build_fy_start_alerts(ref_date, profile, other_assets, years_to_retire))
+    if not raw_alerts:
+        raw_alerts.append("  * All thresholds normal.")
+
+    hygiene: dict | None = None
+    if cadence in ("weekly", "all") and not holdings.empty:
+        eq = holdings[~holdings.apply(is_mutual_fund_row, axis=1)].copy()
+        cross_plans = plan_cross_account_exits(holdings, fundamentals, profile)
+        dup_syms = {p["symbol"] for p in cross_plans}
+        per_acct = eq.groupby(["symbol", "broker"]).agg(
+            qty=("qty", "sum"),
+            ltp=("current_price", "first"),
+            val=("current_value", "sum"),
+            pnl=("unrealized_pnl", "sum"),
+            asset=("asset_class", "first"),
+        ).reset_index()
+        loss_tails, micro_gains = _classify_micro_stocks(
+            per_acct[~per_acct["symbol"].isin(dup_syms)], fundamentals or {}, profile
+        )
+        weak_exits = [r for r in loss_tails if r["sell_qty"] == r["qty"]]
+        part_trims = [r for r in loss_tails if 0 < r["sell_qty"] < r["qty"]]
+        quality_holds = [r for r in loss_tails if r["sell_qty"] == 0]
+        gain_prunes = [r for r in micro_gains if r["sell_qty"] > 0]
+        hygiene = {
+            "cross_count": len(cross_plans),
+            "weak_exits": len(weak_exits),
+            "part_trims": len(part_trims),
+            "quality_holds": len(quality_holds),
+            "gain_prunes": len(gain_prunes),
+            "gain_keeps": len(micro_gains) - len(gain_prunes),
+        }
+
+    allocations: list[dict] = []
+    total_req_sip = 0.0
+    unallocated = 0.0
+    if cadence in ("monthly", "all"):
+        allocations_raw, total_req_sip, unallocated = _allocate_goal_sips(
+            profile.get("goals", []), ref_date, surplus
+        )
+        allocations = [
+            {
+                "label": row["goal"]["label"],
+                "target_year": row["goal"].get("target_year"),
+                "yrs": row["yrs"],
+                "status": row["status"],
+                "alloc_sip": row["alloc_sip"],
+                "req_sip": row["req_sip"],
+                "mix_label": row["mix_label"],
+                "preferred_fund": row["goal"].get("preferred_fund", row["mix_label"]),
+            }
+            for row in allocations_raw
+        ]
+
+    yearly_summary: dict | None = None
+    if cadence in ("yearly", "all"):
+        mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
+        corp_nps = profile.get("corporate_nps", {})
+        yearly_summary = {
+            "loss_offset_created": mf_plan["loss_offset_created"],
+            "ltcg_limit": mf_plan["ltcg_limit"],
+            "annual_ltcg_limit": ltcg_limit,
+            "glide_age": ret_age - lead_yrs,
+            "glide_yrs_left": max(0.0, ret_age - lead_yrs - age),
+            "corp_nps_enrolled": bool(corp_nps.get("enrolled", False)),
+            "corp_nps_pct": corp_nps.get("max_deductible_pct_new_regime", 14),
+            "years_to_retire": years_to_retire,
+        }
+
+    ledger_summary = None
+    if ledger_stats and ledger_stats.get("available"):
+        ledger_summary = {
+            "fy_label": ledger_stats.get("fy_label", ""),
+            **ledger_stats.get("summary", {}),
+        }
+
+    return {
+        "ref_date": str(ref_date),
+        "age": age,
+        "ret_age": ret_age,
+        "years_to_retire": years_to_retire,
+        "val_basis": val_basis,
+        "broker_val": broker_val,
+        "broker_inv": broker_inv,
+        "broker_pnl": broker_pnl,
+        "broker_breakdown": broker_breakdown,
+        "cash_total": cash_total,
+        "fd_total": fd_total,
+        "emergency_min": emergency_min,
+        "govt_total": govt_total,
+        "re_invest_val": re_invest_val,
+        "re_home_val": re_home_val,
+        "total_re_val": total_re_val,
+        "total_debt": total_debt,
+        "investable_net_worth": investable_net_worth,
+        "total_net_worth": total_net_worth,
+        "actual_eq_pct": actual_eq_pct,
+        "target_eq_pct": target_eq_pct,
+        "asset_allocation": asset_allocation,
+        "alerts": [a.strip().lstrip("*").strip() for a in raw_alerts],
+        "hygiene": hygiene,
+        "surplus": surplus,
+        "allocations": allocations,
+        "total_req_sip": total_req_sip,
+        "unallocated": unallocated,
+        "yearly_summary": yearly_summary,
+        "ledger_summary": ledger_summary,
+        "other_investments_rows": oi_sum["rows"],
+        "fds_rows": [
+            {
+                "fd_id": str(r.get("fd_id", "")),
+                "holder": str(r.get("holder", "Self")),
+                "bank": str(r.get("bank", "")),
+                "principal": float(r.get("principal", 0.0) or 0.0),
+                "interest_rate": float(r.get("interest_rate", 0.0) or 0.0),
+                "maturity_date": r["maturity_date"].date().isoformat() if pd.notna(r["maturity_date"]) else "",
+                "auto_renew": str(r.get("auto_renew", "")),
+                "purpose": str(r.get("purpose", "")),
+            }
+            for _, r in fds.iterrows()
+        ] if fds is not None and not fds.empty else [],
+    }
+
+
+def build_summary_report(
+    holdings: pd.DataFrame,
+    fds: pd.DataFrame,
+    profile: dict,
+    other_assets: dict,
+    ref_date: date,
+    cadence: str = "all",
+    fundamentals: dict[str, dict] | None = None,
+    stocks_filename: str = "",
+    mf_filename: str = "",
+    ledger_stats: dict | None = None,
+    other_investments: pd.DataFrame | None = None,
+) -> str:
+    """Build a clean Markdown executive summary referencing the detailed Stocks & MF reports."""
+    data = build_summary_data(
+        holdings,
+        fds,
+        profile,
+        other_assets,
+        ref_date,
+        cadence=cadence,
+        fundamentals=fundamentals,
+        ledger_stats=ledger_stats,
+        other_investments=other_investments,
+    )
+
+    lines: list[str] = [
+        f"# Portfolio & Goal Executive Summary ({ref_date})",
+        "",
+        f"**Investor Age:** {data['age']:.1f} yrs (Retire @ {data['ret_age']}) | **Valuation Basis:** {data['val_basis']}",
+        "",
+        "## 1. Consolidated Net Worth & Tax-Bucket Split",
+        "",
+        "| Category | Amount (Rs.) | Notes |",
+        "| :--- | ---: | :--- |",
+        f"| Broker Holdings (Total) | {data['broker_val']:,.0f} | Invested: Rs. {data['broker_inv']:,.0f} |",
+    ]
+    for b in data["broker_breakdown"]:
+        lines.append(
+            f"| &nbsp;&nbsp;↳ {b['broker']} | {b['val']:,.0f} | {b['tax_bucket']} ({b['positions']} positions) |"
+        )
+    lines.extend([
+        f"| Bank Fixed Deposits & Cash | {data['cash_total']:,.0f} | Emergency buffer target: Rs. {data['emergency_min']:,.0f} |",
+        f"| EPF / PPF / NPS | {data['govt_total']:,.0f} | Government fixed income |",
+        f"| Real Estate (Invest + Home) | {data['total_re_val']:,.0f} | Invest: Rs. {data['re_invest_val']:,.0f} · Home: Rs. {data['re_home_val']:,.0f} |",
+        f"| Outstanding Loans | -{data['total_debt']:,.0f} | Liabilities |",
+        f"| **Investable Assets** | **{data['investable_net_worth']:,.0f}** | Financial + investment assets |",
+        f"| **Total Net Worth** | **{data['total_net_worth']:,.0f}** | **Effective Equity: {data['actual_eq_pct']:.1f}%** (Age-{int(data['age'])} target: ~{data['target_eq_pct']:.0f}%) |",
+        "",
+        "### Asset Allocation",
+        "",
+        "| Bucket | Value (Rs.) | Share |",
+        "| :--- | ---: | ---: |",
+    ])
+    for item in data["asset_allocation"]:
+        lines.append(f"| {item['bucket']} | {item['val']:,.0f} | {item['pct']:.1f}% |")
+
+    lines.extend(["", "## 2. When-Needed Smart Alerts & Triggers", ""])
+    for a in data["alerts"]:
+        lines.append(f"- {a}")
+
+    if data["hygiene"] is not None:
+        h = data["hygiene"]
+        lines.extend([
+            "",
+            "## 3. Portfolio Hygiene Snapshot (Separate Self vs. Spouse PAN)",
+            "",
+            "| Hygiene Bucket | Count / Action Summary | Detail Report |",
+            "| :--- | :--- | :--- |",
+            f"| Cross-Account Overlap (Self + Spouse) | {h['cross_count']} stocks with share-level exit/part-exit plan | "
+            f"[{os.path.basename(stocks_filename)}](./{os.path.basename(stocks_filename)}) |" if stocks_filename else
+            f"| Cross-Account Overlap (Self + Spouse) | {h['cross_count']} stocks | - |",
+            f"| Loss-Making Tails (< Rs. 25k) | {h['weak_exits']} Full Harvest · {h['part_trims']} Part-Exit (50%) · {h['quality_holds']} Quality Hold | "
+            f"[{os.path.basename(stocks_filename)}](./{os.path.basename(stocks_filename)}) |" if stocks_filename else
+            f"| Loss-Making Tails (< Rs. 25k) | {h['weak_exits']} Full · {h['part_trims']} Part · {h['quality_holds']} Hold | - |",
+            f"| Profitable Micro-Stocks (< Rs. 25k) | {h['gain_prunes']} Prune/Exit · {h['gain_keeps']} Keep/Consolidate | "
+            f"[{os.path.basename(stocks_filename)}](./{os.path.basename(stocks_filename)}) |" if stocks_filename else
+            f"| Profitable Micro-Stocks (< Rs. 25k) | {h['gain_prunes']} Prune · {h['gain_keeps']} Keep | - |",
+            f"| Regular → Direct MF Switches | Exact unit plan + Direct MF / Tax playbook | "
+            f"[{os.path.basename(mf_filename)}](./{os.path.basename(mf_filename)}) |" if mf_filename else
+            "| Regular → Direct MF Switches | Unit switch plan | - |",
+        ])
+
+    if cadence in ("monthly", "all"):
+        surplus = data["surplus"]
+        lines.extend([
+            "",
+            f"## 4. Monthly Surplus Deployment Plan (Budget: Rs. {surplus:,.0f}/month)",
+            "",
+        ])
+        if data["total_req_sip"] > surplus:
+            lines.append(
+                f"> **Funding Gap Alert:** Required SIP (`Rs. {data['total_req_sip']:,.0f}/mo`) exceeds surplus (`Rs. {surplus:,.0f}/mo`) by **Rs. {data['total_req_sip'] - surplus:,.0f}/mo**. Prioritizing by goal rank."
+            )
+            lines.append("")
+        lines.extend([
+            "| Goal | Target | Status | Monthly SIP | Required SIP | Recommended Mix |",
+            "| :--- | :--- | :--- | ---: | ---: | :--- |",
+        ])
+        for row in data["allocations"]:
+            lines.append(
+                f"| {_md_cell(row['label'])} | {row['target_year']} ({row['yrs']:.0f}y) | {row['status']} | "
+                f"**Rs. {row['alloc_sip']:,.0f}** | Rs. {row['req_sip']:,.0f} | {_md_cell(row['mix_label'])} |"
+            )
+        if data["unallocated"] > 0:
+            lines.append(f"\n- **Unallocated Surplus:** Rs. {data['unallocated']:,.0f}/mo")
+
+    if data["yearly_summary"] is not None:
+        ys = data["yearly_summary"]
+        lines.extend([
+            "",
+            "## 5. Yearly Tax, Rebalance & Glide-Path Summary",
+            "",
+            f"- **Annual Rebalance Window (Feb 1 – Mar 15):** Restore target Equity (`~{data['target_eq_pct']:.0f}%` vs. current `{data['actual_eq_pct']:.1f}%`), harvest Self PAN weak losses, switch Rs. {ys['loss_offset_created']:,.0f} loss FOF + up to Rs. {ys['ltcg_limit']:,.0f} Equity LTCG → Direct MFs.",
+            f"- **Spouse PAN (`Zerodha`):** Separate Rs. {ys['annual_ltcg_limit']:,.0f} LTCG exemption & loss pool (do not mix with Self PAN); review Sec 64(1A) minor clubbing rules in the Mutual Funds report.",
+            f"- **Glide-Path Check:** At age {ys['glide_age']} (in {ys['glide_yrs_left']:.1f} yrs), shift 5%/yr from Equity to Debt (plus T-24 month college glide).",
+        ])
+        if not ys["corp_nps_enrolled"] and ys["years_to_retire"] > 0:
+            lines.append(
+                f"- **FY Start Reminder (April 1 – May 31):** Opt into **Corporate NPS u/s 80CCD(2)** via HR/payroll "
+                f"(up to {ys['corp_nps_pct']}% of Basic+DA tax-deductible in New Regime) "
+                f"and reset `realized_ltcg_fy = 0` for fresh Rs. {ys['annual_ltcg_limit']:,.0f} LTCG switches."
+            )
+        else:
+            lines.append(
+                f"- **FY Start Reminder (April 1 – May 31):** Review Corporate NPS allocation (up to 75% Equity), "
+                f"reset `realized_ltcg_fy = 0`, and fund PPF/SSY before Apr 5."
+            )
+
+    if data.get("ledger_summary"):
+        ls = data["ledger_summary"]
+        sips = ", ".join(ls.get("sip_stocks", [])) or "None"
+        lines.extend([
+            "",
+            "## 6. ICICI Equity Transaction Ledger Audit",
+            "",
+            f"- **History Loaded:** {ls.get('total_txns', 0)} trades ({ls.get('buy_txns', 0)} Buys / {ls.get('sell_txns', 0)} Sells, {ls.get('min_date', '')} to {ls.get('max_date', '')}) across {ls.get('matched_holdings', 0)} open ICICI equities.",
+            f"- **{ls.get('fy_label', 'Current FY')} Realized Tax Gains:** LTCG **Rs. {ls.get('fy_realized_ltcg', 0.0):+,.0f}** · STCG **Rs. {ls.get('fy_realized_stcg', 0.0):+,.0f}** ({ls.get('fy_sell_count', 0)} sell fills).",
+            f"- **Cumulative Brokerage & Charges:** Rs. {ls.get('total_brokerage', 0.0):,.0f} brokerage + Rs. {ls.get('total_txn_charges', 0.0) + ls.get('total_stamp_duty', 0.0):,.0f} charges/stamp duty.",
+            f"- **Active ICICI Equity SIPs (3+ buy months in 1Y):** {sips}",
+        ])
+
+    return "\n".join(lines) + "\n"
+
+
+def archive_old_reports(outdir: str, ref_date: date) -> list[str]:
+    """Move dated report files older than `ref_date` into `outdir/archive/`."""
+    if not os.path.isdir(outdir):
+        return []
+    prefix = ref_date.isoformat()
+    archive_dir = os.path.join(outdir, "archive")
+    moved: list[str] = []
+    for name in sorted(os.listdir(outdir)):
+        src_path = os.path.join(outdir, name)
+        if not os.path.isfile(src_path):
+            continue
+        if name.startswith(prefix):
+            continue
+        if not (name.endswith(".md") or name.endswith(".txt")):
+            continue
+        os.makedirs(archive_dir, exist_ok=True)
+        dst_path = os.path.join(archive_dir, name)
+        shutil.move(src_path, dst_path)
+        moved.append(dst_path)
+    return moved
+
+
+def write_all_reports(
+    outdir: str,
+    holdings: pd.DataFrame,
+    fds: pd.DataFrame,
+    profile: dict,
+    other_assets: dict,
+    ref_date: date,
+    cadence: str = "all",
+    fundamentals: dict[str, dict] | None = None,
+    mf_analytics: dict[str, dict] | None = None,
+    ledger_stats: dict | None = None,
+    other_investments: pd.DataFrame | None = None,
+) -> dict[str, str]:
+    """Generate and write Markdown Summary, Stocks, and Mutual Funds report files."""
+    os.makedirs(outdir, exist_ok=True)
+    prefix = ref_date.isoformat()
+    summary_path = os.path.join(outdir, f"{prefix}_guidance_plan.md")
+    stocks_path = os.path.join(outdir, f"{prefix}_stocks_plan.md")
+    mf_path = os.path.join(outdir, f"{prefix}_mutual_funds_plan.md")
+
+    inv = profile.get("investor", {})
+    spouse = profile.get("spouse", {})
+    broker_val = holdings["current_value"].sum() if not holdings.empty else 0.0
+    fd_total = fds["principal"].sum() if not fds.empty else 0.0
+    cash_total = (
+        float(inv.get("liquid_cash_and_savings", 0))
+        + float(spouse.get("liquid_cash_and_savings", 0))
+        + fd_total
+    )
+    oi_sum = _summarize_other_investments_df(other_investments)
+    govt = other_assets.get("fixed_income_govt", {})
+    govt_total = sum(
+        float(govt.get(k, 0))
+        for k in ["epf_balance", "ppf_balance", "nps_balance", "ssy_balance"]
+    ) + oi_sum["govt"]
+    re_invest_val = sum(
+        float(x.get("current_est_value", 0))
+        for x in other_assets.get("real_estate_and_land", [])
+        if x.get("type") != "self_occupied"
+    ) + oi_sum["re_invest"]
+    investable_nw = (
+        broker_val + cash_total + govt_total + re_invest_val + oi_sum["gold"] + oi_sum["bonds_other"]
+    )
+
+    stocks_txt = build_stocks_report(
+        holdings,
+        profile,
+        ref_date,
+        fundamentals=fundamentals,
+        investable_net_worth=investable_nw,
+        ledger_stats=ledger_stats,
+    )
+    mf_txt = build_mutual_funds_report(
+        holdings, profile, ref_date, mf_analytics=mf_analytics, ledger_stats=ledger_stats
+    )
+    summary_txt = build_summary_report(
+        holdings,
+        fds,
+        profile,
+        other_assets,
+        ref_date,
+        cadence=cadence,
+        fundamentals=fundamentals,
+        stocks_filename=stocks_path,
+        mf_filename=mf_path,
+        ledger_stats=ledger_stats,
+        other_investments=other_investments,
+    )
+
+    for path, content in [
+        (summary_path, summary_txt),
+        (stocks_path, stocks_txt),
+        (mf_path, mf_txt),
+    ]:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    return {
+        "summary_path": summary_path,
+        "stocks_path": stocks_path,
+        "mf_path": mf_path,
+        "summary_text": summary_txt,
+        "stocks_text": stocks_txt,
+        "mf_text": mf_txt,
+    }

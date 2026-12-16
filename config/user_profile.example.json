@@ -1,0 +1,72 @@
+{
+  "investor": {
+    "name": "Investor",
+    "dob": "1985-06-15",
+    "retirement_age": 60,
+    "glide_path_lead_years": 5,
+    "monthly_surplus": 100000,
+    "tax_regime": "new",
+    "tax_slab_pct": 30,
+    "annual_ltcg_exempt_limit": 125000,
+    "realized_ltcg_fy": 0,
+    "realized_stcg_fy": 0,
+    "min_emergency_buffer": 1000000,
+    "liquid_cash_and_savings": 500000,
+    "monthly_expenses": 75000,
+    "icici_mf_holding_mode": "unknown"
+  },
+  "spouse": {
+    "has_independent_income": false,
+    "tax_regime": "new",
+    "tax_slab_pct": 0,
+    "annual_ltcg_exempt_limit": 125000,
+    "realized_ltcg_fy": 0,
+    "realized_stcg_fy": 0,
+    "liquid_cash_and_savings": 0
+  },
+  "children": [],
+  "protection": {
+    "term_life_cover": 0,
+    "health_insurance_cover": 0,
+    "employer_health_cover": 0
+  },
+  "active_sips": {
+    "icici_regular_mf_monthly": 0,
+    "icici_stock_basket_monthly": 0,
+    "zerodha_direct_mf_monthly": 0
+  },
+  "corporate_nps": {
+    "enrolled": false,
+    "monthly_employer_contrib": 0,
+    "basic_salary_monthly": 0,
+    "max_deductible_pct_new_regime": 14,
+    "fy_start_reminder_months": [4, 5]
+  },
+  "broker_tax_buckets": {
+    "ICICI Direct": "Self (Primary PAN)",
+    "Zerodha": "Self (Primary PAN)"
+  },
+  "goals": [
+    {
+      "id": "goal_1",
+      "label": "Education / Major Milestone",
+      "target_year": 2033,
+      "target_amount_today": 2000000,
+      "inflation_pct": 8.0,
+      "priority": 1,
+      "assigned_corpus": 0,
+      "preferred_fund": "PARAG PARIKH FLEXI CAP FUND - DIRECT PLAN"
+    },
+    {
+      "id": "retirement",
+      "label": "Retirement Corpus (Age 60)",
+      "target_year": 2045,
+      "target_amount_today": 25000000,
+      "inflation_pct": 6.0,
+      "priority": 2,
+      "assigned_corpus": 0,
+      "preferred_fund": "PARAG PARIKH FLEXI CAP / NIFTY 500 DIRECT"
+    }
+  ],
+  "liabilities": []
+}

@@ -1,0 +1,14 @@
+{
+  "fixed_income_govt": {
+    "epf_balance": 0,
+    "epf_monthly_contrib": 0,
+    "ppf_balance": 0,
+    "ppf_annual_contrib": 0,
+    "nps_balance": 0,
+    "nps_monthly_contrib": 0,
+    "ssy_balance": 0,
+    "ssy_annual_contrib": 0
+  },
+  "real_estate_and_land": [],
+  "planned_purchases": []
+}
