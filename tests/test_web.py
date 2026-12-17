@@ -183,6 +183,9 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("Given: <strong>2020-01-01 10:00</strong>", page4)
         self.assertIn("more than 1 week old", page4)
         self.assertIn("PERMANENT DETERIORATION", page4)
+        self.assertIn("EXECUTE SELL (", page4)
+        self.assertIn("ICICI SELL 92", page4)
+        self.assertIn("AI &amp; Quant Aligned", page4)
 
         st_api, api_body = self._get("/api/portfolio")
         self.assertEqual(st_api, 200)

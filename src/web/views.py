@@ -69,24 +69,36 @@ def _render_signal_pills(symbol: str, verdict: str, summary: str) -> str:
 
 
 def _render_ai_gist_chip(ai_v: dict | None, symbol: str) -> str:
-    """Render inline AI decision gist chip linking directly to `/ai-audit#ai-res-<SYMBOL>`."""
+    """Render inline Quantitative + AI decision gist chip linking to `/ai-audit#ai-res-<SYMBOL>`."""
     if not ai_v:
         return ""
     call = str(ai_v.get("call") or "REVIEW").upper()
+    q_call = str(ai_v.get("quant_call") or "").upper()
+    q_score = ai_v.get("quant_score")
+    q_kind = str(ai_v.get("quant_action_kind") or call).upper()
+    c_kind = str(ai_v.get("consistency_kind") or "")
     cls_map = {
         "SELL": "badge-sell",
         "TRIM": "badge-trim",
         "HOLD": "badge-hold",
     }
-    badge_cls = cls_map.get(call, "badge-neutral")
+    badge_cls = cls_map.get(q_kind, cls_map.get(call, "badge-neutral"))
     summary_txt = str(ai_v.get("summary") or "")
     if len(summary_txt) > 95:
         summary_txt = summary_txt[:92].rstrip() + "..."
     stale_tag = ' <span class="badge badge-trim">Stale &gt;7d</span>' if ai_v.get("is_stale") else ""
+
+    if q_call and q_score is not None and c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD"):
+        label = f"Quant: {q_call} ({q_score}/100) · AI: {call} ↗"
+    elif q_score is not None:
+        label = f"AI: {call} · Quant {q_score}/100 ↗"
+    else:
+        label = f"AI: {call} ↗"
+
     return (
         f'<div class="ai-gist">'
         f'<a href="/ai-audit#ai-res-{_e(symbol)}" class="badge {badge_cls}" style="text-decoration:none" '
-        f'title="Open full IPS [1.3.D] AI audit for {_e(symbol)}">AI: {_e(call)} ↗</a>'
+        f'title="Open full IPS [1.3.D] Quantitative + AI audit for {_e(symbol)}">{_e(label)}</a>'
         f'{stale_tag}'
         f'<span class="muted">{_e(summary_txt)}</span>'
         f'</div>'
@@ -1566,7 +1578,7 @@ def render_stocks_page(data: dict) -> str:
 
 
 def render_ai_audit_page(data: dict) -> str:
-    """Page 4: Dedicated IPS [1.3.D] Pre-Exit AI Verification results with >7-day staleness tracking."""
+    """Page 4: IPS [1.3.D] Quantitative Scorecard + Pre-Exit AI Verification with actionable execution."""
     st = data["stocks"]
     ref_date = st.get("ref_date", "")
     if st.get("empty"):
@@ -1582,11 +1594,32 @@ def render_ai_audit_page(data: dict) -> str:
     fresh_cnt = 0
     stale_cnt = 0
     pending_cnt = 0
+    sell_cnt = 0
+    trim_cnt = 0
+    hold_cnt = 0
+    hedged_cnt = 0
     rows_html: list[str] = []
 
     for p in pre_exit_list:
         sym = p["symbol"]
         v = verif_map.get(sym)
+        qe = p.get("quant_eval") or {}
+        q_score = qe.get("score")
+        q_call = str(qe.get("final_call") or p["act"])
+        q_kind = str(qe.get("action_kind") or "HOLD").upper()
+        c_kind = str(qe.get("consistency_kind") or "PENDING")
+        rec_qty = int(qe.get("rec_qty") or 0)
+        hold_info = p.get("holding") or {}
+
+        if q_kind == "SELL":
+            sell_cnt += 1
+        elif q_kind == "TRIM":
+            trim_cnt += 1
+        else:
+            hold_cnt += 1
+        if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD"):
+            hedged_cnt += 1
+
         if v and v.get("answer"):
             is_stale = bool(v.get("is_stale"))
             if is_stale:
@@ -1628,12 +1661,71 @@ def render_ai_audit_page(data: dict) -> str:
                 f'</div>'
             )
 
+        # Quantitative Scorecard Box
+        score_str = f"{q_score}/100" if q_score is not None else "N/A"
+        if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE"):
+            c_badge = '<span class="badge badge-sell">AI Hedged → Quant SELL</span>'
+        elif c_kind == "QUANT_OVERRIDE_HOLD":
+            c_badge = '<span class="badge badge-invest">Quant Overrides AI → HOLD</span>'
+        elif c_kind == "ALIGNED":
+            c_badge = '<span class="badge badge-hold">AI &amp; Quant Aligned</span>'
+        else:
+            c_badge = '<span class="badge badge-neutral">Quant Only (AI Pending)</span>'
+
+        pillar_chips = "".join(
+            f'<span class="sig-pill" style="cursor:default">{_e(pl)}</span>'
+            for pl in (qe.get("pillars") or [])
+        )
+        quant_box = (
+            f'<div class="kpi-card" style="padding:10px 12px;margin-top:8px;background:#f8fafc">'
+            f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">'
+            f'<div>{_badge_for_action(q_kind, f"{q_call} ({score_str})")} {c_badge}</div>'
+            f'</div>'
+            f'<div style="font-size:12px;color:var(--text);margin-top:6px">{_e(qe.get("consistency", ""))}</div>'
+            f'<div class="sig-pills" style="margin-top:6px">{pillar_chips}</div>'
+            f'</div>'
+        )
+
+        # Evaluated Trade Action & Broker Execution controls
+        brk = str(hold_info.get("broker") or "ICICI Direct")
+        b_short = str(hold_info.get("b_short") or brk)
+        qty_held = int(hold_info.get("qty") or 0)
+        ltp = float(hold_info.get("ltp") or 0.0)
+        val_held = float(hold_info.get("val") or 0.0)
+        pnl_held = float(hold_info.get("pnl") or 0.0)
+        tax_note = str(hold_info.get("tax_lot_note") or "")
+        pnl_cls = "pos" if pnl_held >= 0 else "neg"
+        hold_meta = (
+            f'<div class="muted" style="margin-bottom:6px">'
+            f'<strong>{_e(b_short)}</strong> · {qty_held} sh ({_inr(val_held)} · '
+            f'<span class="{pnl_cls}">{_inr(pnl_held, True)}</span>)'
+            + (f'<br>FIFO: {_e(tax_note)}' if tax_note else '')
+            + '</div>'
+            if qty_held > 0 else ""
+        )
+        if q_kind in ("SELL", "TRIM") and rec_qty > 0:
+            est_amt = rec_qty * ltp
+            short_lbl = "Kite " if "zerodha" in brk.lower() else "ICICI "
+            trade_badge = _badge_for_action(
+                q_kind,
+                f"{'SELL' if q_kind == 'SELL' else 'TRIM'} {rec_qty}/{qty_held} ({_inr(est_amt)})",
+            )
+            exec_btns = _broker_action_buttons(
+                brk, sym, "SELL", rec_qty, ltp, label=short_lbl + f"{q_kind} {rec_qty}"
+            )
+        else:
+            trade_badge = _badge_for_action("HOLD", f"NO SELL — HOLD ({qty_held} sh)")
+            exec_btns = ""
+
+        is_mismatch = "1" if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD") else "0"
         rows_html.append(
-            f'<tr class="ai-row" data-symbol="{_e(sym)}" data-fresh="{freshness_state}">'
+            f'<tr class="ai-row" data-symbol="{_e(sym)}" data-fresh="{freshness_state}" '
+            f'data-qkind="{_e(q_kind)}" data-mismatch="{is_mismatch}">'
             f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(p["act"])}</div></td>'
             f'<td class="sig">{_render_signal_pills(sym, p["act"], p["sig_sum"])}</td>'
-            f'<td><div>{_e(p["prompt"])}</div>{v_html}</td>'
-            f'<td><div class="action-btns">'
+            f'<td><div>{_e(p["prompt"])}</div>{quant_box}{v_html}</td>'
+            f'<td>{hold_meta}{trade_badge}{exec_btns}'
+            f'<div class="action-btns" style="margin-top:8px">'
             f'<button type="button" class="btn-xs btn-coin" onclick="runAiVerify(\'{_e(sym)}\', true, this)">{"Re-validate" if v else "Run AI Verify"}</button>'
             f'<button type="button" class="btn-xs btn-copy" onclick="copyText({json.dumps(p["prompt"])}, \'Copied 1.3.D prompt for {_e(sym)}\')">Copy Prompt</button>'
             f'</div></td>'
@@ -1653,7 +1745,7 @@ def render_ai_audit_page(data: dict) -> str:
     <div class="page-header">
       <div>
         <h1 class="page-title">4. Pre-Exit AI Verification Results (IPS [1.3.D])</h1>
-        <p class="page-sub">Tracks when each AI response was given and flags results older than 7 days for re-validation via Ollama + Screener/NSE tools.</p>
+        <p class="page-sub">Quantitative 0–100 IPS scorecard resolves mixed/hedged AI responses into clear <strong>EXECUTE SELL</strong>, <strong>PART-TRIM</strong>, or <strong>HOLD</strong> actions with direct execution.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <a href="/stocks" class="btn btn-outline">← Back to Stocks &amp; Brokers</a>
@@ -1664,9 +1756,24 @@ def render_ai_audit_page(data: dict) -> str:
 
     <section class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label">Section E Candidates</div>
-        <div class="kpi-val">{len(pre_exit_list)}</div>
-        <div class="kpi-note">Exit / Trim / Cross-Account review list</div>
+        <div class="kpi-label">Quant: Execute SELL</div>
+        <div class="kpi-val neg">{sell_cnt}</div>
+        <div class="kpi-note">Score &lt; 40 or Permanent Deterioration</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Quant: Trim / Verify</div>
+        <div class="kpi-val">{trim_cnt}</div>
+        <div class="kpi-note">Rich P/E Peak Trim (25%) or Borderline</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Quant: Hold</div>
+        <div class="kpi-val pos">{hold_cnt}</div>
+        <div class="kpi-note">Quality gates intact (overrides AI noise)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">AI vs Quant Conflicts</div>
+        <div class="kpi-val">{hedged_cnt}</div>
+        <div class="kpi-note">Mixed AI answers resolved quantitatively</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Fresh (&le; 7 Days)</div>
@@ -1674,14 +1781,9 @@ def render_ai_audit_page(data: dict) -> str:
         <div class="kpi-note">Current Screener + NSE snapshot</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Stale (&gt; 7 Days)</div>
-        <div class="kpi-val {'neg' if stale_cnt > 0 else ''}">{stale_cnt}</div>
-        <div class="kpi-note">Suggest validating again before trade</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Not Verified Yet</div>
-        <div class="kpi-val">{pending_cnt}</div>
-        <div class="kpi-note">Click Run AI Verify on demand</div>
+        <div class="kpi-label">Stale (&gt; 7d) / Pending</div>
+        <div class="kpi-val {'neg' if stale_cnt > 0 else ''}">{stale_cnt} / {pending_cnt}</div>
+        <div class="kpi-note">Click Run AI Verify / Re-validate</div>
       </div>
     </section>
 
@@ -1690,8 +1792,11 @@ def render_ai_audit_page(data: dict) -> str:
     <div class="toolbar">
       <div class="pill-group">
         <button type="button" class="filter-pill active" onclick="setAiFilter('ALL', this)">All ({len(pre_exit_list)})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('SELL', this)">Execute SELL ({sell_cnt})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('TRIM', this)">Trim / Verify ({trim_cnt})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('HOLD', this)">Hold ({hold_cnt})</button>
+        <button type="button" class="filter-pill" onclick="setAiFilter('MISMATCH', this)">Resolved AI Conflicts ({hedged_cnt})</button>
         <button type="button" class="filter-pill" onclick="setAiFilter('STALE', this)">Stale &gt; 7d ({stale_cnt})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('FRESH', this)">Fresh &le; 7d ({fresh_cnt})</button>
         <button type="button" class="filter-pill" onclick="setAiFilter('PENDING', this)">Pending ({pending_cnt})</button>
       </div>
       <div>
@@ -1702,7 +1807,7 @@ def render_ai_audit_page(data: dict) -> str:
     <section class="card">
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Signals</th><th>Prompt &amp; Timestamped AI Verification</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Signals</th><th>Quantitative IPS Scorecard &amp; Timestamped AI Verification</th><th>Evaluated Action &amp; Broker Execute</th></tr></thead>
           <tbody>{''.join(rows_html)}</tbody>
         </table>
       </div>
@@ -1724,7 +1829,14 @@ def render_ai_audit_page(data: dict) -> str:
       document.querySelectorAll('tr.ai-row').forEach(row => {
         const sym = (row.dataset.symbol || '').toUpperCase();
         const st = row.dataset.fresh || 'PENDING';
-        const matchSt = window.__aiFilter === 'ALL' || st === window.__aiFilter;
+        const qkind = row.dataset.qkind || '';
+        const mismatch = row.dataset.mismatch || '0';
+        const f = window.__aiFilter;
+        let matchSt = false;
+        if (f === 'ALL') matchSt = true;
+        else if (f === 'SELL' || f === 'TRIM' || f === 'HOLD') matchSt = (qkind === f);
+        else if (f === 'MISMATCH') matchSt = (mismatch === '1');
+        else matchSt = (st === f);
         const matchQ = !q || sym.includes(q);
         row.style.display = (matchSt && matchQ) ? '' : 'none';
       });

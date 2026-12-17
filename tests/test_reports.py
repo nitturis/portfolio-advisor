@@ -386,7 +386,8 @@ class SplitReportsTests(unittest.TestCase):
         self.assertLess(md.index("## B. Non-Loss Micro-Positions"), md.index("## C. Core Stock & ETF Positions"))
         self.assertLess(md.index("## C. Core Stock & ETF Positions"), md.index("## D. Cross-Account Holdings"))
         self.assertIn("**AI: SELL**", md)
-        self.assertIn("**AI: HOLD**", md)
+        self.assertIn("**Quant: TRIM 50% / VERIFY", md)
+        self.assertIn("vs AI HOLD", md)
 
 
 if __name__ == "__main__":

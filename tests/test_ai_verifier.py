@@ -100,6 +100,77 @@ class AiVerifierTests(unittest.TestCase):
         self.assertGreater(stale["age_days"], 7.0)
         self.assertEqual(stale["age_label"], "10d ago")
 
+    def test_quantitative_evaluation_resolves_hedged_ai_and_strong_overrides(self) -> None:
+        from src.analytics.ai_verifier import evaluate_pre_exit_quantitatively
+
+        # Case 1: AI wrote PERMANENT DETERIORATION then hedged HOLD -> Quant confirms EXECUTE SELL
+        hedged_res = evaluate_pre_exit_quantitatively(
+            "WEAKCO",
+            {
+                "roce": 2.9,
+                "eps_negative": True,
+                "sales_ttm": -5.0,
+                "fcf": -100.0,
+                "cfo_neg5": 3,
+                "fii_qoq_pp": -0.6,
+                "dii_qoq_pp": -0.3,
+                "pct_vs_200dma": -20.0,
+            },
+            {
+                "answer": "- **Classification**: PERMANENT DETERIORATION\n- **Final Decision**: HOLD & MONITOR (verify KPIs before selling)",
+            },
+            {"qty": 100, "val": 15000, "pnl": -5000},
+        )
+        self.assertEqual(hedged_res["final_call"], "EXECUTE SELL")
+        self.assertEqual(hedged_res["action_kind"], "SELL")
+        self.assertEqual(hedged_res["rec_qty"], 100)
+        self.assertEqual(hedged_res["consistency_kind"], "HEDGED_RESOLVED")
+        self.assertLess(hedged_res["score"], 40)
+
+        # Case 2: Strong quality stock where conservative AI mislabeled deterioration -> Quant HOLD
+        strong_res = evaluate_pre_exit_quantitatively(
+            "QUALITYCO",
+            {
+                "roce": 42.0,
+                "roe": 34.0,
+                "pe": 19.0,
+                "sector_pe": 24.0,
+                "sales_ttm": 16.0,
+                "profit_ttm": 18.0,
+                "fcf": 400.0,
+                "fii_qoq_pp": 0.4,
+                "dii_qoq_pp": 0.2,
+                "pct_vs_200dma": 3.0,
+            },
+            {
+                "answer": "- **Classification**: PERMANENT DETERIORATION\n- **Final Decision**: HOLD & MONITOR",
+            },
+            {"qty": 50, "val": 80000, "pnl": 10000},
+        )
+        self.assertEqual(strong_res["final_call"], "HOLD")
+        self.assertEqual(strong_res["rec_qty"], 0)
+        self.assertEqual(strong_res["consistency_kind"], "QUANT_OVERRIDE_HOLD")
+        self.assertGreaterEqual(strong_res["score"], 70)
+
+        # Case 3: Healthy compounder at extreme P/E peak -> PART-TRIM 25%
+        trim_res = evaluate_pre_exit_quantitatively(
+            "PEAKCO",
+            {
+                "roce": 16.0,
+                "pe": 88.0,
+                "sector_pe": 80.0,
+                "pct_from_52w_high": -3.0,
+                "sales_ttm": 25.0,
+                "profit_ttm": 40.0,
+                "fcf": 120.0,
+                "pct_vs_200dma": 35.0,
+            },
+            {"answer": "- **Classification**: TEMPORARY CYCLE\n- **Final Decision**: HOLD & MONITOR"},
+            {"qty": 66, "val": 350000, "pnl": 200000},
+        )
+        self.assertEqual(trim_res["final_call"], "PART-TRIM 25%")
+        self.assertEqual(trim_res["rec_qty"], 17)
+
 
 if __name__ == "__main__":
     unittest.main()

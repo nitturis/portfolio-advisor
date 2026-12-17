@@ -7,6 +7,7 @@ import pandas as pd
 
 from src.analytics.ai_verifier import (
     enrich_verifications_with_freshness,
+    evaluate_pre_exit_quantitatively,
     extract_ai_verdict_gist,
 )
 from src.analytics.engine import (
@@ -745,22 +746,88 @@ def build_stocks_data(
             "val": float(top_row["val"]),
         }
 
+    # Map each symbol's holding/order metadata so Tab 4 (AI Exit Audit) can evaluate quantitative calls & actions
+    holding_lookup: dict[str, dict] = {}
+    for row_list in (loss_tails, micro_gains, core_positions, cross_accounts):
+        for r in row_list:
+            sym_k = str(r.get("symbol") or "").upper()
+            if not sym_k or sym_k in holding_lookup:
+                continue
+            if "sell_broker_raw" in r:
+                brk = r.get("target_broker") or r.get("sell_broker_raw") or "ICICI Direct"
+                leg = r.get("spouse_leg") if is_spouse_bucket(str(brk), profile) else r.get("self_leg")
+                leg = leg or r.get("self_leg") or r.get("spouse_leg") or {}
+                qty_v = int(round(float(leg.get("qty") or r.get("order_qty") or 0)))
+                val_v = float(leg.get("val") or 0.0)
+                pnl_v = float(leg.get("pnl") or 0.0)
+                ltp_v = float(r.get("sell_ltp") or leg.get("ltp") or 0.0)
+                b_sh = short_bucket_label(str(brk), profile)
+            else:
+                brk = str(r.get("broker") or "ICICI Direct")
+                b_sh = str(r.get("b_short") or short_bucket_label(brk, profile))
+                qty_v = int(r.get("qty") or 0)
+                val_v = float(r.get("val") or 0.0)
+                pnl_v = float(r.get("pnl") or 0.0)
+                ltp_v = float(r.get("ltp") or 0.0)
+            holding_lookup[sym_k] = {
+                "broker": brk,
+                "b_short": b_sh,
+                "qty": qty_v,
+                "ltp": ltp_v,
+                "val": val_v,
+                "pnl": pnl_v,
+                "sell_qty": int(r.get("sell_qty") or 0),
+                "sell_amt": float(r.get("sell_amt") or 0.0),
+                "action_kind": str(r.get("action_kind") or "HOLD"),
+                "tax_lot_note": str(r.get("tax_lot_note") or ""),
+            }
+
+    def _enrich_ai_with_quant(sym_k: str, row_ctx: dict) -> tuple[dict | None, dict]:
+        ai_raw = verif_map.get(sym_k)
+        q_eval = evaluate_pre_exit_quantitatively(sym_k, fund_map.get(sym_k), ai_raw, row_ctx)
+        ai_v = extract_ai_verdict_gist(ai_raw)
+        if ai_v is not None:
+            ai_v["quant_call"] = q_eval["final_call"]
+            ai_v["quant_score"] = q_eval["score"]
+            ai_v["quant_action_kind"] = q_eval["action_kind"]
+            ai_v["consistency_kind"] = q_eval["consistency_kind"]
+        return ai_v, q_eval
+
+    for row_list in (loss_tails, micro_gains, core_positions, cross_accounts):
+        for r in row_list:
+            sym_k = str(r.get("symbol") or "").upper()
+            ctx = holding_lookup.get(sym_k, r)
+            ai_v, q_eval = _enrich_ai_with_quant(sym_k, ctx)
+            r["ai_verdict"] = ai_v
+            r["quant_eval"] = q_eval
+
     pre_exit_prompts: list[dict] = []
     seen_p: set[str] = set()
     for sym, act, sig_sum in pre_exit_candidates:
         if sym in seen_p:
             continue
         seen_p.add(sym)
+        ctx = holding_lookup.get(sym, {})
+        ai_v, q_eval = _enrich_ai_with_quant(sym, ctx)
         pre_exit_prompts.append({
             "symbol": sym,
             "act": act,
             "sig_sum": sig_sum,
-            "ai_verdict": extract_ai_verdict_gist(verif_map.get(sym)),
+            "ai_verdict": ai_v,
+            "quant_eval": q_eval,
+            "holding": ctx,
             "prompt": (
                 f"Is {sym}'s weakness caused by a temporary industry cycle (with ROCE > 15% and intact market share) "
                 f"or permanent business deterioration? List the 2 quarterly KPIs to verify on Screener/BSE before exiting."
             ),
         })
+    pre_exit_prompts.sort(
+        key=lambda item: (
+            0 if item["quant_eval"]["action_kind"] == "SELL" else (1 if item["quant_eval"]["action_kind"] == "TRIM" else 2),
+            int(item["quant_eval"]["score"]),
+            item["symbol"],
+        )
+    )
 
     brokers_present = sorted(holdings["broker"].astype(str).unique())
     return {
@@ -787,7 +854,11 @@ def _fmt_ai_md(ai_v: dict | None) -> str:
     if not ai_v:
         return ""
     stale = " · Stale >7d" if ai_v.get("is_stale") else ""
-    return f" · **AI: {ai_v['call']}** ({ai_v['summary']}{stale})"
+    q_call = ai_v.get("quant_call")
+    q_score = ai_v.get("quant_score")
+    if q_call and q_call != ai_v.get("call") and ai_v.get("consistency_kind") in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD"):
+        return f" · **Quant: {q_call} ({q_score}/100)** vs AI {ai_v['call']} ({ai_v['summary']}{stale})"
+    return f" · **AI: {ai_v['call']}** (Quant {q_score}/100 · {ai_v['summary']}{stale})"
 
 
 def build_stocks_report(
