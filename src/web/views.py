@@ -2137,7 +2137,7 @@ def render_mutual_funds_page(data: dict) -> str:
 
     loss_rows = "".join(
         f'<tr>'
-        f'<td><strong>{_e(x["name"])}</strong></td>'
+        f'<td><strong>{_e(x["name"])}</strong><div class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></div></td>'
         f'<td class="num">{x["units"]:,.3f}</td>'
         f'<td class="num">{x["cur_nav"]:.3f}</td>'
         f'<td class="num">{_inr(x["value"])}</td>'
@@ -2166,7 +2166,7 @@ def render_mutual_funds_page(data: dict) -> str:
             )
         eq_sw_rows += (
             f'<tr>'
-            f'<td><strong>{_e(x["name"])}</strong></td>'
+            f'<td><strong>{_e(x["name"])}</strong><div class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></div></td>'
             f'<td class="num">{x["units"]:,.3f}</td>'
             f'<td class="num">{_inr(x["value"])}</td>'
             f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
@@ -2179,7 +2179,7 @@ def render_mutual_funds_page(data: dict) -> str:
 
     debt_rows = "".join(
         f'<tr>'
-        f'<td><strong>{_e(x["name"])}</strong></td>'
+        f'<td><strong>{_e(x["name"])}</strong><div class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></div></td>'
         f'<td class="num">{x["units"]:,.3f}</td>'
         f'<td class="num">{_inr(x["value"])}</td>'
         f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
@@ -2225,9 +2225,14 @@ def render_mutual_funds_page(data: dict) -> str:
             if m.get("up_capture") is not None and m.get("down_capture") is not None
             else "-"
         )
+        td_te = "-"
+        if m.get("tracking_diff_pct") is not None or m.get("tracking_error_pct") is not None:
+            td_s = f"{m['tracking_diff_pct']:+.2f}pp" if m.get("tracking_diff_pct") is not None else "-"
+            te_s = f"{m['tracking_error_pct']:.2f}%" if m.get("tracking_error_pct") is not None else "-"
+            td_te = f"{td_s} / {te_s}"
         varsity_rows += (
             f'<tr>'
-            f'<td><strong>{_e(m["name"])}</strong></td>'
+            f'<td><strong>{_e(m["name"])}</strong><div class="muted">{_e(m.get("strategy_layer", ""))}</div></td>'
             f'<td>{_e(m["plan_type"])}</td>'
             f'<td class="num">{_e(r3)}</td>'
             f'<td class="num">{_e(r5)}</td>'
@@ -2235,9 +2240,36 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<td class="num">{_e(sh)}</td>'
             f'<td class="num">{_e(so)}</td>'
             f'<td class="num">{_e(cap)}</td>'
+            f'<td class="num">{_e(td_te)}</td>'
             f'<td>{_badge_for_verdict(m["verdict"])}</td>'
             f'</tr>'
         )
+
+    pa = mf.get("passive_audit") or {}
+    etf_rows_list = []
+    for etf in (pa.get("etf_checks") or []):
+        inav_str = f"Rs. {etf['inav']:,.2f}" if etf.get("inav") else "Click Refresh"
+        prem_str = f"{etf['premium_pct']:+.2f}%" if etf.get("premium_pct") is not None else "-"
+        spr_str = f"{etf['spread_pct']:.3f}%" if etf.get("spread_pct") is not None else "-"
+        badge_cls = "badge-trim" if "WIDE" in etf["status"] else "badge-hold"
+        etf_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(etf["symbol"])}</strong><div class="muted">{_e(etf["asset_class"])}</div></td>'
+            f'<td class="num">{_inr(etf["val"])}</td>'
+            f'<td class="num">Rs. {etf["ltp"]:,.2f}</td>'
+            f'<td class="num">{_e(inav_str)}</td>'
+            f'<td class="num">{_e(prem_str)}</td>'
+            f'<td class="num">{_e(spr_str)}</td>'
+            f'<td><span class="badge {badge_cls}">{_e(etf["status"])}</span>'
+            f' <a class="btn-xs btn-copy" href="https://www.nseindia.com/get-quotes/equity?symbol={_e(etf["symbol"])}" target="_blank" rel="noopener">NSE iNAV ↗</a></td>'
+            f'</tr>'
+        )
+    etf_rows_html = "".join(etf_rows_list) or '<tr><td colspan="7" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
+
+    passive_switch_alert = (
+        f'<div class="alert-item alert-warn" style="margin-bottom:12px"><strong>Passive Upgrade Opportunity ({pa.get("switch_to_index_count", 0)} funds):</strong> Move Regular Large-Cap / Gold-Silver FoF / Thematic holdings into low-TER Direct Index (`Nifty 50` / `Nifty 500`) or Direct Gold/Silver ETFs (`GOLDBEES` / `SILVERBEES`) as LTCG room opens.</div>'
+        if pa.get("switch_to_index_count", 0) > 0 else ""
+    )
 
     tax_cards = "".join(
         f'<div class="alert-item"><strong>{_e(t)}:</strong> {_e(desc)}</div>'
@@ -2355,9 +2387,36 @@ def render_mutual_funds_page(data: dict) -> str:
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Scheme</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th>Verdict</th></tr></thead>
+          <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Verdict</th></tr></thead>
           <tbody>{varsity_rows}</tbody>
         </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">F. Passive Core &amp; ETF Due-Diligence Audit (Passive Guide Framework)</h2>
+          <p class="page-sub">Tracks Core Index share, Thematic Satellite size, TER/Tracking Difference/Tracking Error, and ETF iNAV vs. Bid-Ask Spread.</p>
+        </div>
+      </div>
+      {passive_switch_alert}
+      <section class="kpi-grid" style="margin-bottom:14px">
+        <div class="kpi-card"><div class="kpi-label">Passive Core Index Share</div><div class="kpi-val">{pa.get('passive_core_pct', 0):.1f}%</div><div class="kpi-note">{_inr(pa.get('passive_eq_val', 0))} of Equity MFs + ETFs</div></div>
+        <div class="kpi-card"><div class="kpi-label">Active Eq / Hybrid MFs</div><div class="kpi-val">{_inr(pa.get('active_eq_mf_val', 0))}</div><div class="kpi-note">Reserve active for Flexi/Mid/Small caps</div></div>
+        <div class="kpi-card"><div class="kpi-label">Thematic Satellites</div><div class="kpi-val">{_inr(pa.get('thematic_val', 0))}</div><div class="kpi-note">Keep &le; 10%; monitor cycle timing</div></div>
+        <div class="kpi-card"><div class="kpi-label">Gold &amp; Silver Holdings</div><div class="kpi-val">{_inr(pa.get('gold_silver_val', 0))}</div><div class="kpi-note">Target band: ~10–20% precious metals</div></div>
+      </section>
+      <div class="table-wrap" style="margin-bottom:12px">
+        <table>
+          <thead><tr><th>Demat ETF</th><th class="num">Value</th><th class="num">LTP</th><th class="num">NSE iNAV</th><th class="num">Prem / Disc</th><th class="num">Bid-Ask Spread</th><th>Execution Guidance</th></tr></thead>
+          <tbody>{etf_rows_html}</tbody>
+        </table>
+      </div>
+      <div class="alert-list">
+        <div class="alert-item"><strong>1. Large-Cap = Passive Core:</strong> Prefer low-TER Direct Nifty 50 / Nifty 100 / Nifty 500 Index Funds over Regular or high-fee active Large-Cap funds.</div>
+        <div class="alert-item"><strong>2. Check Tracking Difference &amp; Tracking Error:</strong> Diff / TE columns above measure annualized return gap vs. Nifty 50 Direct and daily replication consistency.</div>
+        <div class="alert-item"><strong>3. ETF vs. FoF:</strong> Since you already hold a Zerodha demat, buy ETFs directly with Limit orders near iNAV and spread &le; 0.50% rather than Regular Gold/Silver FoFs.</div>
       </div>
     </section>
 

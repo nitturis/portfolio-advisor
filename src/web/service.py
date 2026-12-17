@@ -55,11 +55,16 @@ from src.ingest.loaders import (
     load_zerodha_holdings,
 )
 from src.ingest.market_data import (
+    is_mutual_fund_row,
     load_cached_price_metadata,
     refresh_holdings_prices,
     resolve_yahoo_ticker,
 )
-from src.ingest.mf_analytics import load_mf_analytics_cache, refresh_mf_analytics
+from src.ingest.mf_analytics import (
+    fetch_nse_etf_liquidity,
+    load_mf_analytics_cache,
+    refresh_mf_analytics,
+)
 
 ALLOWED_INBOX_EXTS = {".csv", ".xls", ".xlsx"}
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -268,6 +273,22 @@ def load_portfolio_dashboard(
             load_verification_cache(cfg.verifications_cache_path)
         )
         sector_kpis = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
+        etf_liq_path = os.path.join(os.path.dirname(cfg.mf_analytics_cache_path) or ".", "etf_liquidity.json")
+        etf_liquidity: dict[str, dict] = load_json(etf_liq_path) if os.path.exists(etf_liq_path) else {}
+        if refresh_live and not holdings.empty:
+            etf_df = holdings[
+                (~holdings.apply(is_mutual_fund_row, axis=1))
+                & (holdings["asset_class"].isin(["Equity ETF / Index", "Gold & Silver"]))
+            ]
+            if not etf_df.empty:
+                etf_syms = sorted({str(s).strip().upper() for s in etf_df["symbol"].tolist() if str(s).strip()})
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    for sym_e, liq_data in pool.map(lambda s: (s, fetch_nse_etf_liquidity(s)), etf_syms):
+                        if liq_data:
+                            etf_liquidity[sym_e] = liq_data
+                os.makedirs(os.path.dirname(etf_liq_path) or ".", exist_ok=True)
+                with open(etf_liq_path, "w", encoding="utf-8") as f:
+                    json.dump(etf_liquidity, f, indent=2)
         if refresh_live and not holdings.empty and fundamentals:
             target_syms = [
                 (sym_k, str(fdata.get("industry") or ""))
@@ -379,7 +400,7 @@ def load_portfolio_dashboard(
         price_map=price_map,
     )
     mutual_funds = build_mutual_funds_data(
-        holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats
+        holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats, etf_liquidity=etf_liquidity
     )
     return {
         "summary": summary,

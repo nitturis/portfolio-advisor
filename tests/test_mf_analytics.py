@@ -118,6 +118,50 @@ class MfAnalyticsTests(unittest.TestCase):
             self.assertIn("E. Varsity Fund Quality Audit", report)
             self.assertIn("OUTPERFORMER / KEEP", report)
 
+    def test_passive_guide_classification_tracking_error_and_etf_liquidity(self) -> None:
+        from src.ingest.mf_analytics import classify_mf_passive_profile, fetch_nse_etf_liquidity
+        from src.analytics.reports import build_mutual_funds_data
+
+        # 1. Classification & switch targets
+        lc = classify_mf_passive_profile("SBI Large Cap Fund - Growth", plan_type="Regular", asset_class="Equity MF")
+        self.assertIn("Nifty 50", lc["switch_target"])
+        gold_fof = classify_mf_passive_profile("Kotak Gold Silver Passive FOF - Regular Plan", plan_type="Regular", asset_class="Gold & Silver")
+        self.assertIn("GOLDBEES", gold_fof["switch_target"])
+        them = classify_mf_passive_profile("Aditya Birla Sun Life PSU Equity Fund Regular", plan_type="Regular", asset_class="Equity MF")
+        self.assertTrue(them["is_thematic"])
+        self.assertIn("Nifty 500", them["switch_target"])
+
+        # 2. Tracking difference & tracking error calculation
+        pts = _make_nav_series(4.0, [0.008, 0.011, 0.007, 0.012])
+        bench = _make_nav_series(4.0, [0.009, 0.012, 0.008, 0.013])
+        res = compute_mf_varsity_metrics(pts, asset_class="Equity MF", bench_points=bench)
+        self.assertIsNotNone(res["tracking_diff_pct"])
+        self.assertIsNotNone(res["tracking_error_pct"])
+        self.assertLess(res["tracking_diff_pct"], 0.0)
+
+        # 3. ETF iNAV & bid-ask spread check
+        liq = fetch_nse_etf_liquidity(
+            "GOLDBEES",
+            quote_fetcher=lambda s: {
+                "quote": {"priceInfo": {"lastPrice": 62.50, "iNavValue": 62.40}},
+                "trade": {"marketDeptOrderBook": {"bid": [{"price": 62.48}], "ask": [{"price": 62.52}]}},
+            },
+        )
+        self.assertAlmostEqual(liq["inav"], 62.40, places=2)
+        self.assertAlmostEqual(liq["premium_pct"], 0.16, places=2)
+        self.assertLess(liq["spread_pct"], 0.15)
+        self.assertIn("LIQUID / FAIR", liq["status"])
+
+        # 4. Passive audit inside build_mutual_funds_data
+        holdings = pd.DataFrame([
+            {"broker": "ICICI Direct", "name": "SBI Large Cap Fund - Growth", "symbol": "SBILC", "isin": "", "asset_class": "Equity MF", "plan_type": "Regular", "qty": 100.0, "avg_price": 80.0, "current_price": 100.0, "invested_value": 8000.0, "current_value": 10000.0, "unrealized_pnl": 2000.0},
+            {"broker": "Zerodha", "name": "NEXT50IETF", "symbol": "NEXT50IETF", "isin": "", "asset_class": "Equity ETF / Index", "plan_type": "Equity", "qty": 50.0, "avg_price": 600.0, "current_price": 620.0, "invested_value": 30000.0, "current_value": 31000.0, "unrealized_pnl": 1000.0},
+        ])
+        mf_data = build_mutual_funds_data(holdings, {"investor": {"monthly_surplus": 50000}, "goals": []}, date(2026, 12, 17), etf_liquidity={"NEXT50IETF": liq})
+        self.assertEqual(mf_data["passive_audit"]["switch_to_index_count"], 1)
+        self.assertGreater(mf_data["passive_audit"]["passive_core_pct"], 70.0)
+        self.assertEqual(len(mf_data["passive_audit"]["etf_checks"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

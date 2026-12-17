@@ -19,6 +19,74 @@ BENCHMARK_NIFTY50_CODE = "120716"  # UTI Nifty 50 Index Fund - Direct Plan - Gro
 RISK_FREE_ANNUAL = 0.065
 DEFAULT_HEADERS = {"User-Agent": "Mozilla/5.0 (portfolio-advisor/1.0)"}
 
+_PASSIVE_KW = ("INDEX", "NIFTY", "SENSEX", "ETF", "BEES", "FOF", "PASSIVE", "EQUAL WEIGHT", "MOMENTUM", "LOW VOL")
+_THEMATIC_KW = ("PSU", "INNOVATION", "INFRA", "PHARMA", "HEALTHCARE", "BANK", "FINTECH", "IT ", "TECH", "ENERGY", "AUTO", "CONSUMPTION", "MANUFACTURING", "DEFENCE")
+_LARGE_CAP_KW = ("LARGE CAP", "LARGECAP", "BLUECHIP", "TOP 100", "NIFTY 50", "NIFTY 100", "SENSEX")
+_GOLD_SILVER_KW = ("GOLD", "SILVER")
+
+
+def is_passive_mf(name: str) -> bool:
+    u = str(name or "").upper()
+    return any(k in u for k in _PASSIVE_KW)
+
+
+def classify_mf_passive_profile(
+    name: str,
+    plan_type: str = "",
+    asset_class: str = "",
+    alpha_3y: float | None = None,
+) -> dict:
+    """Classify a mutual fund into Core/Satellite layers & recommend Direct Passive switches."""
+    u = str(name or "").upper()
+    ac = str(asset_class or "")
+    is_reg = str(plan_type or "").lower() == "regular"
+    passive = is_passive_mf(u)
+    is_gold = ac == "Gold & Silver" or any(k in u for k in _GOLD_SILVER_KW)
+    is_thematic = (not is_gold) and (not passive) and any(k in u for k in _THEMATIC_KW)
+    is_large = (not is_gold) and ("MID" not in u and "SMALL" not in u) and any(k in u for k in _LARGE_CAP_KW)
+
+    if is_gold:
+        layer = "Precious Metals (Passive ETF/FoF)"
+        target = (
+            "Switch to GOLDBEES / SILVERBEES ETF (or Direct FoF) — avoid Regular + FoF fee double-layering"
+            if is_reg else "Keep (check Gold/Silver ETF spread vs iNAV)"
+        )
+    elif ac == "Debt MF" or any(k in u for k in ("LIQUID", "MONEY MARKET", "CORPORATE BOND", "ARBITRAGE", "GILT", "SHORT TERM", "OVER NIGHT")):
+        layer = "Fixed Income / Debt"
+        target = "Switch to Direct Plan if exit slab/tax allows (or hold Arbitrage/Corp Bond)" if is_reg else "Keep Direct Debt Core"
+    elif passive:
+        layer = "Core Passive Index" if any(k in u for k in ("NIFTY 50", "NIFTY 100", "NIFTY 500", "SENSEX", "NEXT 50")) else "Satellite Factor / Smart Beta"
+        target = "Switch to Direct Index Plan (same index, zero trail)" if is_reg else "Keep Low-TER Direct Index Core"
+    elif is_thematic:
+        layer = "Satellite Thematic / Sectoral"
+        target = (
+            "Treat as <10% Satellite; exit on strength or switch to Direct Core Nifty 500 Index"
+            if is_reg else "Cap Satellite <= 10%; monitor cycle timing"
+        )
+    elif is_large:
+        layer = "Active Large-Cap"
+        if is_reg:
+            target = "Switch to Nifty 50 / Nifty 100 Direct Index Fund (cut trail + active fee drag)"
+        elif alpha_3y is not None and alpha_3y < 0:
+            target = "Negative 3Y alpha vs Nifty 50 — shift fresh SIPs to Direct Nifty 50/500 Index"
+        else:
+            target = "Hold Direct; compare future SIPs vs Nifty 50 Index"
+    elif "HYBRID" in u or ac == "Hybrid MF":
+        layer = "Hybrid Allocation"
+        target = "Switch to Direct Aggressive Hybrid / Flexi+Debt Mix" if is_reg else "Hold Direct (check 65/35 rebalance)"
+    else:
+        layer = "Active Core / Mid-Small-Flexi"
+        target = "Switch to Same Scheme Direct Growth (keep active alpha in Flexi/Mid/Small)" if is_reg else "Hold Direct (Varsity active sweet spot)"
+
+    return {
+        "is_passive": passive,
+        "is_gold": is_gold,
+        "is_thematic": is_thematic,
+        "is_large_cap": is_large,
+        "strategy_layer": layer,
+        "switch_target": target,
+    }
+
 
 def _fetch_json_url(url: str, timeout: int = 15) -> dict | list:
     req = urllib.request.Request(url, headers=DEFAULT_HEADERS)
@@ -150,6 +218,8 @@ def compute_mf_varsity_metrics(
     up_capture = None
     down_capture = None
     alpha_3y = None
+    tracking_diff_pct = None
+    tracking_error_pct = None
     is_equity_like = asset_class in ("Equity MF", "Hybrid MF")
 
     if is_equity_like and bench_points:
@@ -157,7 +227,26 @@ def compute_mf_varsity_metrics(
         if roll_3y_med is not None and b_r3:
             alpha_3y = round(roll_3y_med - statistics.median(b_r3), 2)
 
-        b_rets, _ = _monthly_return_map(bench_points, months_back=36)
+        b_rets, b_ann_ret = _monthly_return_map(bench_points, months_back=36)
+        if ann_ret is not None and b_ann_ret is not None:
+            tracking_diff_pct = round((ann_ret - b_ann_ret) * 100.0, 2)
+
+        # Daily tracking error (annualized SD of daily fund return - benchmark return)
+        f_by_day = {dt: nav for dt, nav in points}
+        b_by_day = {dt: nav for dt, nav in bench_points}
+        common_days = sorted(set(f_by_day.keys()) & set(b_by_day.keys()))
+        if len(common_days) >= 60:
+            recent_days = common_days[-253:]
+            daily_diffs: list[float] = []
+            for i in range(1, len(recent_days)):
+                d0, d1 = recent_days[i - 1], recent_days[i]
+                if f_by_day[d0] > 0 and b_by_day[d0] > 0:
+                    fr = (f_by_day[d1] / f_by_day[d0]) - 1.0
+                    br = (b_by_day[d1] / b_by_day[d0]) - 1.0
+                    daily_diffs.append(fr - br)
+            if len(daily_diffs) >= 30:
+                tracking_error_pct = round(statistics.stdev(daily_diffs) * math.sqrt(252) * 100.0, 2)
+
         common_keys = sorted(set(m_rets.keys()) & set(b_rets.keys()))
         if len(common_keys) >= 12:
             up_f = [m_rets[k] for k in common_keys if b_rets[k] > 0]
@@ -207,7 +296,75 @@ def compute_mf_varsity_metrics(
         "up_capture": up_capture,
         "down_capture": down_capture,
         "alpha_3y": alpha_3y,
+        "tracking_diff_pct": tracking_diff_pct,
+        "tracking_error_pct": tracking_error_pct,
         "verdict": verdict,
+    }
+
+
+def fetch_nse_etf_liquidity(
+    symbol: str,
+    quote_fetcher: Callable[[str], dict] | None = None,
+) -> dict:
+    """Fetch live ETF LTP, iNAV, premium/discount %, and order-book bid-ask spread % from NSE."""
+    sym = str(symbol or "").strip().upper()
+    if not sym:
+        return {}
+    if quote_fetcher is not None:
+        data = quote_fetcher(sym) or {}
+    else:
+        from src.ingest.fundamentals import NseSession
+
+        sess = NseSession()
+        base = json.loads(sess.get_text(f"https://www.nseindia.com/api/quote-equity?symbol={urllib.parse.quote(sym)}"))
+        trade = json.loads(
+            sess.get_text(f"https://www.nseindia.com/api/quote-equity?symbol={urllib.parse.quote(sym)}&section=trade_info")
+        )
+        data = {"quote": base, "trade": trade}
+
+    quote = data.get("quote") or data
+    trade = data.get("trade") or {}
+    price_info = quote.get("priceInfo") or {}
+    ltp = price_info.get("lastPrice")
+    inav = price_info.get("iNavValue")
+    try:
+        ltp_f = float(ltp) if ltp not in (None, "", "NA") else None
+    except (TypeError, ValueError):
+        ltp_f = None
+    try:
+        inav_f = float(inav) if inav not in (None, "", "NA") else None
+    except (TypeError, ValueError):
+        inav_f = None
+
+    prem_pct = round((ltp_f - inav_f) / inav_f * 100.0, 2) if (ltp_f and inav_f and inav_f > 0) else None
+
+    spread_pct = None
+    ob = trade.get("marketDeptOrderBook") or quote.get("marketDeptOrderBook") or {}
+    bids = ob.get("bid") or []
+    asks = ob.get("ask") or []
+    try:
+        best_bid = float((bids[0] or {}).get("price") or 0) if bids else 0.0
+        best_ask = float((asks[0] or {}).get("price") or 0) if asks else 0.0
+        if best_bid > 0 and best_ask >= best_bid:
+            mid = (best_bid + best_ask) / 2.0
+            spread_pct = round((best_ask - best_bid) / mid * 100.0, 3)
+    except (TypeError, ValueError, KeyError, IndexError):
+        spread_pct = None
+
+    if (spread_pct is not None and spread_pct > 0.50) or (prem_pct is not None and abs(prem_pct) > 1.50):
+        status = "WIDE SPREAD / iNAV PREMIUM — USE LIMIT ORDER"
+    elif ltp_f:
+        status = "LIQUID / FAIR (Place Limit Near iNAV)"
+    else:
+        status = "VERIFY iNAV ON NSE BEFORE ORDER"
+
+    return {
+        "symbol": sym,
+        "ltp": ltp_f,
+        "inav": inav_f,
+        "premium_pct": prem_pct,
+        "spread_pct": spread_pct,
+        "status": status,
     }
 
 

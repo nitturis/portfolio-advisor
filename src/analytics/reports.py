@@ -21,6 +21,7 @@ from src.analytics.engine import (
 )
 from src.ingest.fundamentals import assess_stock_signal
 from src.ingest.market_data import is_mutual_fund_row
+from src.ingest.mf_analytics import classify_mf_passive_profile
 
 DEFAULT_TAX_BUCKETS = {
     "ICICI Direct": "Self (Primary PAN)",
@@ -266,6 +267,7 @@ def plan_mf_switches(
         pnl = float(r["unrealized_pnl"])
         asset_cls = str(r["asset_class"])
 
+        pp = classify_mf_passive_profile(str(r["name"]), plan_type="Regular", asset_class=asset_cls)
         entry = {
             "name": r["name"],
             "asset_class": asset_cls,
@@ -275,6 +277,9 @@ def plan_mf_switches(
             "value": val,
             "pnl": pnl,
             "annual_trail_fee": val * 0.009,
+            "strategy_layer": pp["strategy_layer"],
+            "is_passive": pp["is_passive"],
+            "switch_target": pp["switch_target"],
         }
 
         if pnl < 0:
@@ -1092,6 +1097,7 @@ def build_mutual_funds_data(
     ref_date: date,
     mf_analytics: dict[str, dict] | None = None,
     ledger_stats: dict | None = None,
+    etf_liquidity: dict[str, dict] | None = None,
 ) -> dict:
     """Compute structured Mutual Funds switch plan, SIP allocation, Varsity audit, and tax playbook."""
     mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
@@ -1129,10 +1135,19 @@ def build_mutual_funds_data(
             m = mf_analytics.get(str(r["name"]).strip().upper())
             if not m:
                 continue
+            pp = classify_mf_passive_profile(
+                str(r["name"]),
+                plan_type=str(r["plan_type"]),
+                asset_class=str(r["asset_class"]),
+                alpha_3y=m.get("alpha_3y"),
+            )
             varsity_rows.append({
                 "name": str(r["name"]),
                 "plan_type": str(r["plan_type"]),
                 "isin": str(r.get("isin") or ""),
+                "strategy_layer": pp["strategy_layer"],
+                "is_passive": pp["is_passive"],
+                "switch_target": pp["switch_target"],
                 "roll_3y_med": m.get("roll_3y_med"),
                 "roll_3y_min": m.get("roll_3y_min"),
                 "roll_5y_med": m.get("roll_5y_med"),
@@ -1141,8 +1156,72 @@ def build_mutual_funds_data(
                 "sortino": m.get("sortino"),
                 "up_capture": m.get("up_capture"),
                 "down_capture": m.get("down_capture"),
+                "alpha_3y": m.get("alpha_3y"),
+                "tracking_diff_pct": m.get("tracking_diff_pct"),
+                "tracking_error_pct": m.get("tracking_error_pct"),
                 "verdict": m.get("verdict", "N/A"),
             })
+
+    # Passive Core vs Active & ETF Liquidity Audit (Passive Guide Framework)
+    passive_eq_val = 0.0
+    active_eq_mf_val = 0.0
+    thematic_val = 0.0
+    gold_silver_val = 0.0
+    etf_checks: list[dict] = []
+    etf_liq_map = etf_liquidity or {}
+
+    if not holdings.empty:
+        mf_mask = holdings.apply(is_mutual_fund_row, axis=1)
+        for _, r in holdings.iterrows():
+            val = float(r.get("current_value") or 0.0)
+            ac = str(r.get("asset_class") or "")
+            is_mf = bool(is_mutual_fund_row(r))
+            pp = classify_mf_passive_profile(str(r.get("name") or ""), plan_type=str(r.get("plan_type") or ""), asset_class=ac)
+            if ac == "Gold & Silver":
+                gold_silver_val += val
+            elif ac == "Equity ETF / Index" or (is_mf and ac in ("Equity MF", "Hybrid MF") and pp["is_passive"]):
+                passive_eq_val += val
+            elif is_mf and ac in ("Equity MF", "Hybrid MF"):
+                active_eq_mf_val += val
+                if pp["is_thematic"]:
+                    thematic_val += val
+
+        etf_df = holdings[(~mf_mask) & (holdings["asset_class"].isin(["Equity ETF / Index", "Gold & Silver"]))]
+        if not etf_df.empty:
+            for sym_k, grp in etf_df.groupby("symbol"):
+                sym_u = str(sym_k).strip().upper()
+                val_tot = float(grp["current_value"].sum())
+                ltp = float(grp["current_price"].iloc[0] or 0.0)
+                liq = etf_liq_map.get(sym_u) or {}
+                etf_checks.append({
+                    "symbol": sym_u,
+                    "asset_class": str(grp["asset_class"].iloc[0]),
+                    "val": round(val_tot, 0),
+                    "ltp": liq.get("ltp") or round(ltp, 2),
+                    "inav": liq.get("inav"),
+                    "premium_pct": liq.get("premium_pct"),
+                    "spread_pct": liq.get("spread_pct"),
+                    "status": liq.get("status") or "Check live NSE iNAV & Bid-Ask Spread (use Limit order)",
+                })
+            etf_checks.sort(key=lambda x: -x["val"])
+
+    eq_mf_etf_total = passive_eq_val + active_eq_mf_val
+    passive_core_pct = round((passive_eq_val / eq_mf_etf_total) * 100.0, 1) if eq_mf_etf_total > 0 else 0.0
+    switch_to_index_candidates = [
+        x for x in (mf_plan["loss_exits"] + mf_plan["equity_switches"])
+        if "Index" in x.get("switch_target", "") or "GOLDBEES" in x.get("switch_target", "")
+    ]
+
+    passive_audit = {
+        "passive_eq_val": round(passive_eq_val, 0),
+        "active_eq_mf_val": round(active_eq_mf_val, 0),
+        "passive_core_pct": passive_core_pct,
+        "thematic_val": round(thematic_val, 0),
+        "gold_silver_val": round(gold_silver_val, 0),
+        "etf_checks": etf_checks,
+        "switch_to_index_count": len(switch_to_index_candidates),
+        "switch_to_index_names": [x["name"] for x in switch_to_index_candidates],
+    }
 
     return {
         "ref_date": str(ref_date),
@@ -1168,6 +1247,7 @@ def build_mutual_funds_data(
         "total_req_sip": total_req_sip,
         "unallocated": unallocated,
         "varsity_rows": varsity_rows,
+        "passive_audit": passive_audit,
         "tax_buckets_banner": _format_tax_buckets_banner(brokers_present, profile),
         "tax_playbook_heading": tax_playbook_heading,
         "tax_playbook": tax_playbook,
