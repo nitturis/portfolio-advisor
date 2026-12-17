@@ -402,6 +402,14 @@ def load_portfolio_dashboard(
     mutual_funds = build_mutual_funds_data(
         holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats, etf_liquidity=etf_liquidity, fds=fds
     )
+    summary["segment_details"] = _build_segment_details(
+        holdings=holdings,
+        summary=summary,
+        stocks=stocks,
+        mutual_funds=mutual_funds,
+        other_assets=other_assets,
+        profile=profile,
+    )
     return {
         "summary": summary,
         "stocks": stocks,
@@ -411,6 +419,231 @@ def load_portfolio_dashboard(
         "refresh_stats": refresh_stats,
         "config": {"profile": profile, "other_assets": other_assets},
     }
+
+
+def _build_segment_details(
+    holdings: pd.DataFrame,
+    summary: dict,
+    stocks: dict,
+    mutual_funds: dict,
+    other_assets: dict,
+    profile: dict,
+) -> dict[str, list[dict]]:
+    """Build per-segment Stock, Mutual Fund, ETF, FD, and Govt/Property holding details for Overview."""
+    details: dict[str, list[dict]] = {}
+
+    stock_act_by_key: dict[tuple[str, str], tuple[str, str, str]] = {}
+    stock_act_by_sym: dict[str, tuple[str, str, str]] = {}
+    quant_by_sym = {
+        str(p.get("symbol") or "").upper(): (p.get("quant_eval") or {})
+        for p in (stocks.get("pre_exit_prompts") or [])
+    }
+    for lst_key in ("loss_tails", "micro_gains", "core_positions"):
+        for r in (stocks.get(lst_key) or []):
+            sym = str(r.get("symbol") or "").upper()
+            brk = str(r.get("broker") or "")
+            ak = str(r.get("action_kind") or "HOLD")
+            qe = quant_by_sym.get(sym)
+            if qe and ak in ("SELL", "TRIM"):
+                ak = str(qe.get("action_kind") or ak)
+                lbl = str(qe.get("final_call") or ak)
+            elif ak == "INVEST":
+                ak = "BUY"
+                lbl = "HOLD / TOP-UP <25k"
+            elif ak == "SELL":
+                lbl = f"SELL {r.get('sell_qty', r.get('qty', 0))}"
+            elif ak == "TRIM":
+                lbl = f"TRIM {r.get('sell_qty', 0)}"
+            else:
+                lbl = "HOLD"
+            href = f"/ai-audit?symbol={sym}#ai-res-{sym}" if sym in quant_by_sym else f"/stocks?action={'INVEST' if ak == 'BUY' else ak}"
+            stock_act_by_key[(sym, brk)] = (ak, lbl, href)
+            stock_act_by_sym.setdefault(sym, (ak, lbl, href))
+
+    for ca in (stocks.get("cross_accounts") or []):
+        sym = str(ca.get("symbol") or "").upper()
+        ak = str(ca.get("action_kind") or "HOLD")
+        lbl = str(ca.get("action") or "HOLD")
+        href = f"/ai-audit?symbol={sym}#ai-res-{sym}" if sym in quant_by_sym else "/stocks#cross-account"
+        stock_act_by_sym.setdefault(sym, (ak, lbl, href))
+
+    mf_by_key = {
+        (str(m.get("name") or "").upper(), str(m.get("broker") or "")): m
+        for m in (mutual_funds.get("consolidated_mfs") or [])
+    }
+    mf_by_name = {
+        str(m.get("name") or "").upper(): m
+        for m in (mutual_funds.get("consolidated_mfs") or [])
+    }
+
+    if not holdings.empty:
+        for _, r in holdings.iterrows():
+            ac = str(r.get("asset_class") or "Other")
+            sym = str(r.get("symbol") or "").upper()
+            name = str(r.get("name") or sym)
+            brk = str(r.get("broker") or "")
+            plan = str(r.get("plan_type") or "")
+            qty = float(r.get("qty") or 0.0)
+            ltp = float(r.get("current_price") or 0.0)
+            val = float(r.get("current_value") or 0.0)
+            pnl = float(r.get("unrealized_pnl") or 0.0)
+            inv_v = float(r.get("invested_value") or max(0.0, val - pnl))
+            avg_px = float(r.get("avg_price") or ((inv_v / qty) if qty > 0 and inv_v > 0 else ltp))
+            pnl_pct = round((pnl / inv_v * 100.0), 1) if inv_v > 0 else 0.0
+            is_mf = bool(is_mutual_fund_row(r))
+
+            if is_mf:
+                mm = mf_by_key.get((name.upper(), brk)) or mf_by_name.get(name.upper()) or {}
+                ak = str(mm.get("final_kind") or "HOLD")
+                rec_lbl = str(mm.get("final_call") or "HOLD")
+                href = f"/mutual-funds?action={ak}"
+                sub = f"{plan} · {brk}" if plan else brk
+                disp_name = name
+                kind_tag = "MF"
+            else:
+                ak, rec_lbl, href = stock_act_by_key.get((sym, brk)) or stock_act_by_sym.get(sym) or ("HOLD", "HOLD", "/stocks")
+                if ac in ("Equity ETF / Index", "Gold & Silver"):
+                    href = "/mutual-funds" if ac == "Gold & Silver" or "ETF" in ac else "/stocks"
+                    kind_tag = "ETF"
+                else:
+                    kind_tag = "Stock"
+                sub = f"{brk} · {kind_tag}"
+                disp_name = sym or name
+
+            details.setdefault(ac, []).append({
+                "name": disp_name,
+                "sub": sub,
+                "kind": kind_tag,
+                "qty": round(qty, 3 if is_mf else 0),
+                "avg_price": round(avg_px, 2),
+                "ltp": round(ltp, 2),
+                "invested": round(inv_v, 0),
+                "val": round(val, 0),
+                "pnl": round(pnl, 0),
+                "pnl_pct": pnl_pct,
+                "action_kind": ak,
+                "rec": rec_lbl,
+                "href": href,
+            })
+
+    # Fixed Deposits & Cash
+    fd_rows = (summary.get("fd_vs_mf") or {}).get("rows") or []
+    for fr in fd_rows:
+        rk = str(fr.get("rec_kind") or "KEEP")
+        ak = "SELL" if rk == "PREPAY" else ("TRIM" if rk == "SHIFT" else "HOLD")
+        details.setdefault("Fixed Deposits & Cash", []).append({
+            "name": f"{fr['fd_id']} · {fr['bank']}",
+            "sub": f"{fr['holder']} ({fr['eff_slab_pct']:.0f}% slab) · Net {fr['post_tax_pct']:.2f}%",
+            "kind": "FD",
+            "qty": 1,
+            "avg_price": fr["principal"],
+            "ltp": fr["principal"],
+            "invested": fr["principal"],
+            "val": fr["principal"],
+            "pnl": 0.0,
+            "pnl_pct": fr["gross_pct"],
+            "action_kind": ak,
+            "rec": fr["recommendation"],
+            "href": "/mutual-funds",
+        })
+    inv_prof = profile.get("investor", {})
+    sp_prof = profile.get("spouse", {})
+    liq_cash = float(inv_prof.get("liquid_cash_and_savings", 0) or 0) + float(sp_prof.get("liquid_cash_and_savings", 0) or 0)
+    if liq_cash > 0:
+        details.setdefault("Fixed Deposits & Cash", []).append({
+            "name": "Savings & Liquid Cash",
+            "sub": "Self + Spouse bank balance",
+            "kind": "Cash",
+            "qty": 1,
+            "avg_price": liq_cash,
+            "ltp": liq_cash,
+            "invested": liq_cash,
+            "val": liq_cash,
+            "pnl": 0.0,
+            "pnl_pct": 0.0,
+            "action_kind": "HOLD",
+            "rec": "Emergency / Liquidity Pool",
+            "href": "#fd-other-card",
+        })
+
+    # Non-broker EPF / PPF / NPS / Gold / Bonds / Real Estate
+    govt = other_assets.get("fixed_income_govt", {}) or {}
+    for k, lbl in [("epf_balance", "EPF"), ("ppf_balance", "PPF"), ("nps_balance", "NPS"), ("ssy_balance", "SSY")]:
+        v = float(govt.get(k, 0) or 0)
+        if v > 0:
+            details.setdefault("EPF / PPF / NPS", []).append({
+                "name": lbl,
+                "sub": "Config fixed_income_govt",
+                "kind": "Govt",
+                "qty": 1,
+                "avg_price": v,
+                "ltp": v,
+                "invested": v,
+                "val": v,
+                "pnl": 0.0,
+                "pnl_pct": 0.0,
+                "action_kind": "HOLD",
+                "rec": "KEEP (EEE / Retirement)",
+                "href": "/settings",
+            })
+
+    for oi in (summary.get("other_investments_rows") or []):
+        cat = str(oi.get("category") or "").upper()
+        val_o = float(oi.get("current_value") or 0.0)
+        if val_o <= 0:
+            continue
+        inv_o = float(oi.get("invested_amount") or val_o)
+        pnl_o = val_o - inv_o
+        if cat in ("EPF", "PPF", "NPS", "SSY"):
+            bucket = "EPF / PPF / NPS"
+        elif cat in ("SGB", "GOLD", "PHYSICAL GOLD"):
+            bucket = "Gold & Silver"
+        elif "INVEST" in cat or "LAND" in cat or "PLOT" in cat or "PROPERTY" in cat:
+            bucket = "Investment Land / Property"
+        elif cat in ("BONDS", "BOND", "DEBT", "NSC", "POST OFFICE"):
+            bucket = "Bonds & Other Fixed Income"
+        else:
+            continue
+        details.setdefault(bucket, []).append({
+            "name": f"{oi['category']} · {oi['name']}",
+            "sub": str(oi.get("holder") or "Self"),
+            "kind": cat,
+            "qty": 1,
+            "avg_price": inv_o,
+            "ltp": val_o,
+            "invested": inv_o,
+            "val": val_o,
+            "pnl": pnl_o,
+            "pnl_pct": round((pnl_o / inv_o * 100.0), 1) if inv_o > 0 else 0.0,
+            "action_kind": "HOLD",
+            "rec": "HOLD / TRACK",
+            "href": "#fd-other-card",
+        })
+
+    for re_item in (other_assets.get("real_estate_and_land") or []):
+        if re_item.get("type") != "self_occupied":
+            v_re = float(re_item.get("current_est_value", 0) or 0)
+            p_re = float(re_item.get("purchase_value", 0) or v_re)
+            if v_re > 0:
+                details.setdefault("Investment Land / Property", []).append({
+                    "name": str(re_item.get("name") or "Investment Property"),
+                    "sub": f"Target Exit: {re_item.get('target_exit_year', '-')}",
+                    "kind": "Real Estate",
+                    "qty": 1,
+                    "avg_price": p_re,
+                    "ltp": v_re,
+                    "invested": p_re,
+                    "val": v_re,
+                    "pnl": v_re - p_re,
+                    "pnl_pct": round(((v_re - p_re) / p_re * 100.0), 1) if p_re > 0 else 0.0,
+                    "action_kind": "HOLD",
+                    "rec": "TRACK ILLIQUIDITY <= 60%",
+                    "href": "/settings",
+                })
+
+    for bucket_list in details.values():
+        bucket_list.sort(key=lambda x: -float(x.get("val") or 0.0))
+    return details
 
 
 def save_user_config(

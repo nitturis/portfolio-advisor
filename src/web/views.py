@@ -2,6 +2,7 @@
 
 import html
 import json
+import math
 
 
 def _e(val: object) -> str:
@@ -418,6 +419,33 @@ tr:hover td { background: #fafcff; }
   margin-top: 5px;
 }
 .alloc-bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+.pie-layout {
+  display: grid;
+  grid-template-columns: minmax(185px, 225px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+}
+.pie-box { position: relative; text-align: center; }
+.pie-svg { width: 100%; max-width: 225px; height: auto; display: block; margin: 0 auto; }
+.pie-slice {
+  cursor: pointer;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+  transform-origin: 120px 120px;
+}
+.pie-slice:hover, .pie-slice.active { transform: scale(1.04); }
+.alloc-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+tr.alloc-row { cursor: pointer; }
+tr.alloc-row.active td { background: #eff6ff; }
+@media (max-width: 720px) {
+  .pie-layout { grid-template-columns: 1fr; }
+}
 
 .toolbar {
   display: flex;
@@ -989,15 +1017,125 @@ def render_overview_page(data: dict) -> str:
         for b in s["broker_breakdown"]
     )
 
-    alloc_rows = "".join(
-        f'<tr><td><strong>{_e(a["bucket"])}</strong></td>'
-        f'<td class="num">{_inr(a["val"])}</td>'
-        f'<td class="num" style="width:140px">'
-        f'<div>{a["pct"]:.1f}%</div>'
-        f'<div class="alloc-bar-bg"><div class="alloc-bar-fill" style="width:{min(100.0, a["pct"]):.1f}%"></div></div>'
-        f'</td></tr>'
-        for a in s["asset_allocation"]
+    palette = [
+        "#2563eb", "#059669", "#d97706", "#7c3aed", "#0891b2",
+        "#dc2626", "#4f46e5", "#65a30d", "#ea580c", "#475569",
+    ]
+
+    def _segment_href(bucket: str) -> str:
+        b = bucket.lower()
+        if "direct equity" in b:
+            return "/stocks"
+        if "mf" in b or "etf" in b or "index" in b or "gold" in b:
+            return "/mutual-funds"
+        if "deposit" in b or "cash" in b or "epf" in b or "bond" in b:
+            return "#fd-other-card"
+        if "land" in b or "property" in b:
+            return "/settings"
+        return "#net-worth-split"
+
+    alloc_items = [a for a in (s.get("asset_allocation") or []) if float(a.get("val") or 0) > 0]
+    tot_alloc = sum(float(a.get("val") or 0) for a in alloc_items) or 1.0
+    cx, cy, r_out, r_in = 120.0, 120.0, 96.0, 56.0
+    pie_paths = []
+    start_ang = -math.pi / 2.0
+
+    for idx, a in enumerate(alloc_items):
+        color = palette[idx % len(palette)]
+        val_a = float(a.get("val") or 0.0)
+        pct_a = float(a.get("pct") or (val_a / tot_alloc * 100.0))
+        href = _segment_href(str(a["bucket"]))
+        val_lbl = _inr(val_a)
+        sweep = (val_a / tot_alloc) * (2.0 * math.pi)
+
+        if len(alloc_items) == 1 or sweep >= 2.0 * math.pi - 1e-4:
+            d = (
+                f"M {cx} {cy - r_out:.2f} "
+                f"A {r_out} {r_out} 0 1 1 {cx - 0.01:.2f} {cy - r_out:.2f} Z "
+                f"M {cx} {cy - r_in:.2f} "
+                f"A {r_in} {r_in} 0 1 0 {cx - 0.01:.2f} {cy - r_in:.2f} Z"
+            )
+            fill_rule = ' fill-rule="evenodd"'
+        else:
+            end_ang = start_ang + sweep
+            x1_o, y1_o = cx + r_out * math.cos(start_ang), cy + r_out * math.sin(start_ang)
+            x2_o, y2_o = cx + r_out * math.cos(end_ang), cy + r_out * math.sin(end_ang)
+            x1_i, y1_i = cx + r_in * math.cos(end_ang), cy + r_in * math.sin(end_ang)
+            x2_i, y2_i = cx + r_in * math.cos(start_ang), cy + r_in * math.sin(start_ang)
+            large = 1 if sweep > math.pi else 0
+            d = (
+                f"M {x1_o:.2f} {y1_o:.2f} "
+                f"A {r_out} {r_out} 0 {large} 1 {x2_o:.2f} {y2_o:.2f} "
+                f"L {x1_i:.2f} {y1_i:.2f} "
+                f"A {r_in} {r_in} 0 {large} 0 {x2_i:.2f} {y2_i:.2f} Z"
+            )
+            fill_rule = ""
+            start_ang = end_ang
+
+        pie_paths.append(
+            f'<path class="pie-slice" data-idx="{idx}" data-label="{_e(a["bucket"])}" '
+            f'data-val="{_e(val_lbl)}" data-pct="{pct_a:.1f}%" data-href="{_e(href)}" '
+            f'd="{d}"{fill_rule} fill="{color}" stroke="#ffffff" stroke-width="1.8" '
+            f'onmouseenter="focusPieSlice({idx})" onclick="openPieSegment({idx})">'
+            f'<title>{_e(a["bucket"])}: {_e(val_lbl)} ({pct_a:.1f}%)</title></path>'
+        )
+
+    if not pie_paths:
+        pie_paths.append(
+            f'<circle cx="{cx}" cy="{cy}" r="{r_out}" fill="#e2e8f0" />'
+            f'<circle cx="{cx}" cy="{cy}" r="{r_in}" fill="#ffffff" />'
+        )
+
+    top_seg = alloc_items[0] if alloc_items else {"bucket": "Investable", "val": s["investable_net_worth"], "pct": 100.0}
+    pie_svg_html = (
+        f'<div class="pie-box">'
+        f'<svg id="alloc-pie-svg" class="pie-svg" viewBox="0 0 240 240" role="img" aria-label="Asset allocation pie chart">'
+        f'{"".join(pie_paths)}'
+        f'<text id="pie-center-pct" x="120" y="114" text-anchor="middle" font-size="20" font-weight="700" fill="#0f172a">{float(top_seg.get("pct") or 0):.1f}%</text>'
+        f'<text id="pie-center-lbl" x="120" y="133" text-anchor="middle" font-size="10.5" font-weight="600" fill="#475569">{_e(str(top_seg.get("bucket", ""))[:18])}</text>'
+        f'<text id="pie-center-val" x="120" y="148" text-anchor="middle" font-size="10" fill="#64748b">{_e(_inr(float(top_seg.get("val") or 0)))}</text>'
+        f'</svg>'
+        f'<div class="muted" style="margin-top:6px;font-size:11.5px">Hover or tap any slice / row to inspect or open segment</div>'
+        f'</div>'
     )
+
+    alloc_rows_list = []
+    for idx, a in enumerate(alloc_items):
+        color = palette[idx % len(palette)]
+        href = _segment_href(str(a["bucket"]))
+        alloc_rows_list.append(
+            f'<tr class="alloc-row" data-idx="{idx}" data-href="{_e(href)}" '
+            f'onmouseenter="focusPieSlice({idx})" onclick="openPieSegment({idx})">'
+            f'<td><span class="alloc-dot" style="background:{color}"></span><strong>{_e(a["bucket"])}</strong> <span class="muted">↗</span></td>'
+            f'<td class="num">{_inr(a["val"])}</td>'
+            f'<td class="num" style="width:130px">'
+            f'<div>{a["pct"]:.1f}%</div>'
+            f'<div class="alloc-bar-bg"><div class="alloc-bar-fill" style="width:{min(100.0, a["pct"]):.1f}%;background:{color}"></div></div>'
+            f'</td></tr>'
+        )
+    alloc_rows = "".join(alloc_rows_list) or '<tr><td colspan="3" class="muted">No investable segments loaded.</td></tr>'
+    seg_details = s.get("segment_details") or {}
+    seg_details_json = _json_script_safe(seg_details)
+    init_seg_name = str(top_seg.get("bucket") or "Direct Equity")
+    init_seg_items = seg_details.get(init_seg_name) or []
+    init_seg_rows_list = []
+    for it in init_seg_items:
+        ak = str(it.get("action_kind") or "HOLD")
+        badge_act = "INVEST" if ak == "BUY" else ak
+        pnl_cls = "pos" if float(it.get("pnl") or 0) >= 0 else "neg"
+        q_str = f"{it['qty']:,.3f}".rstrip("0").rstrip(".") if isinstance(it.get("qty"), float) else str(it.get("qty", 1))
+        init_seg_rows_list.append(
+            f'<tr style="cursor:pointer" onclick="window.location.href=\'{_e(it["href"])}\'">'
+            f'<td><strong>{_e(it["name"])}</strong><div class="muted">{_e(it["sub"])}</div></td>'
+            f'<td class="num">{_e(q_str)}<div class="muted">Buy Rs. {float(it["avg_price"]):,.1f} / Cur {float(it["ltp"]):,.1f}</div></td>'
+            f'<td class="num">{_inr(it["invested"])}</td>'
+            f'<td class="num"><strong>{_inr(it["val"])}</strong></td>'
+            f'<td class="num {pnl_cls}">{_inr(it["pnl"], True)}<div class="muted">({float(it["pnl_pct"]):+.1f}%)</div></td>'
+            f'<td><a href="{_e(it["href"])}" style="text-decoration:none" onclick="event.stopPropagation()">{_badge_for_action(badge_act, it["rec"])}</a></td>'
+            f'</tr>'
+        )
+    init_seg_rows_html = "".join(init_seg_rows_list) or '<tr><td colspan="6" class="muted">No items in this segment.</td></tr>'
+    init_seg_href = _segment_href(init_seg_name)
 
     def _alert_class(txt: str) -> str:
         u = txt.upper()
@@ -1067,7 +1205,7 @@ def render_overview_page(data: dict) -> str:
     fd_other_card = ""
     if fd_rows_html or oi_rows_html:
         fd_other_card = f"""
-        <section class="card">
+        <section id="fd-other-card" class="card">
           <div class="card-header">
             <div>
               <h2 class="card-title">Fixed Deposits &amp; Other Non-Broker Investments (Self / Spouse / Kids)</h2>
@@ -1252,35 +1390,56 @@ def render_overview_page(data: dict) -> str:
       <div class="alert-list">{alerts_html}</div>
     </section>
 
-    <div id="net-worth-split" class="grid-2">
-      <section class="card">
-        <div class="card-header"><h2 class="card-title">Net Worth &amp; PAN Tax-Bucket Split</h2></div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Category</th><th class="num">Amount (Rs.)</th><th>Notes</th></tr></thead>
-            <tbody>
-              <tr><td><strong>Broker Holdings (Total)</strong></td><td class="num"><strong>{_inr(s['broker_val'])}</strong></td><td>Invested: {_inr(s['broker_inv'])}</td></tr>
-              {broker_rows}
-              <tr><td>Bank Fixed Deposits &amp; Cash</td><td class="num">{_inr(s['cash_total'])}</td><td>Emergency buffer: {_inr(s['emergency_min'])}</td></tr>
-              <tr><td>EPF / PPF / NPS</td><td class="num">{_inr(s['govt_total'])}</td><td>Government fixed income</td></tr>
-              <tr><td>Real Estate (Invest + Home)</td><td class="num">{_inr(s['total_re_val'])}</td><td>Invest: {_inr(s['re_invest_val'])} · Home: {_inr(s['re_home_val'])}</td></tr>
-              <tr><td>Outstanding Loans</td><td class="num neg">{_inr(-s['total_debt'])}</td><td>Liabilities</td></tr>
-              <tr><td><strong>Investable Assets</strong></td><td class="num"><strong>{_inr(s['investable_net_worth'])}</strong></td><td>Financial + investment corpus</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+    <div id="net-worth-split" class="card">
+      <div class="card-header"><h2 class="card-title">Net Worth &amp; PAN Tax-Bucket Split</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Category</th><th class="num">Amount (Rs.)</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td><strong>Broker Holdings (Total)</strong></td><td class="num"><strong>{_inr(s['broker_val'])}</strong></td><td>Invested: {_inr(s['broker_inv'])}</td></tr>
+            {broker_rows}
+            <tr><td>Bank Fixed Deposits &amp; Cash</td><td class="num">{_inr(s['cash_total'])}</td><td>Emergency buffer: {_inr(s['emergency_min'])}</td></tr>
+            <tr><td>EPF / PPF / NPS</td><td class="num">{_inr(s['govt_total'])}</td><td>Government fixed income</td></tr>
+            <tr><td>Real Estate (Invest + Home)</td><td class="num">{_inr(s['total_re_val'])}</td><td>Invest: {_inr(s['re_invest_val'])} · Home: {_inr(s['re_home_val'])}</td></tr>
+            <tr><td>Outstanding Loans</td><td class="num neg">{_inr(-s['total_debt'])}</td><td>Liabilities</td></tr>
+            <tr><td><strong>Investable Assets</strong></td><td class="num"><strong>{_inr(s['investable_net_worth'])}</strong></td><td>Financial + investment corpus</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
 
-      <section class="card">
-        <div class="card-header"><h2 class="card-title">Asset Allocation</h2></div>
+    <section id="segment-overview" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Asset Allocation &amp; Segment Investments (Stocks · MFs · ETFs · FDs)</h2>
+          <p class="card-sub">Interactive pie chart — hover or tap any slice/row to inspect every Stock, Mutual Fund, ETF &amp; FD inside that segment</p>
+        </div>
+        <a id="seg-open-btn" href="{_e(init_seg_href)}" class="btn btn-outline">Open {_e(init_seg_name)} ↗</a>
+      </div>
+      <div class="pie-layout">
+        {pie_svg_html}
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Asset Bucket</th><th class="num">Value</th><th class="num">Share of Investable</th></tr></thead>
+            <thead><tr><th>Segment</th><th class="num">Value</th><th class="num">Share</th></tr></thead>
             <tbody>{alloc_rows}</tbody>
           </table>
         </div>
-      </section>
-    </div>
+      </div>
+      <div id="segment-detail-panel" style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border)">
+        <div class="card-header" style="margin-bottom:8px">
+          <div>
+            <strong id="seg-detail-title">{_e(init_seg_name)} Holdings ({len(init_seg_items)} items)</strong>
+            <span class="muted"> · Click any Stock, MF or ETF below to open its full recommendation</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Stock / MF / ETF</th><th class="num">Qty &amp; Buy / Cur Price</th><th class="num">Invested</th><th class="num">Current Value</th><th class="num">Profit (P&amp;L)</th><th>Recommendation</th></tr></thead>
+            <tbody id="seg-detail-tbody">{init_seg_rows_html}</tbody>
+          </table>
+        </div>
+      </div>
+    </section>
 
     <section class="card">
       <div class="card-header">
@@ -1301,30 +1460,102 @@ def render_overview_page(data: dict) -> str:
     {fd_other_card}
     """
 
-    extra_js = """
-    async function uploadInboxFiles(ev) {
+    extra_js = f"""
+    const __SEG_DETAILS = {seg_details_json};
+
+    function _fmtInrJs(v, signed = false) {{
+      const n = Math.round(Number(v || 0));
+      const absStr = Math.abs(n).toLocaleString('en-IN');
+      if (signed) return (n >= 0 ? '+Rs. ' : '-Rs. ') + absStr;
+      return (n < 0 ? '-Rs. ' : 'Rs. ') + absStr;
+    }}
+
+    function _renderSegBadgeJs(kind, lbl) {{
+      const map = {{ SELL: 'badge-sell', TRIM: 'badge-trim', BUY: 'badge-invest', INVEST: 'badge-invest', HOLD: 'badge-hold' }};
+      const cls = map[kind] || 'badge-neutral';
+      return `<span class="badge ${{cls}}">${{_escHtml(lbl)}}</span>`;
+    }}
+
+    function _renderSegmentTable(bucketName, href) {{
+      const items = __SEG_DETAILS[bucketName] || [];
+      const titleEl = document.getElementById('seg-detail-title');
+      const tbodyEl = document.getElementById('seg-detail-tbody');
+      const openBtn = document.getElementById('seg-open-btn');
+      if (titleEl) titleEl.textContent = `${{bucketName}} Holdings (${{items.length}} items)`;
+      if (openBtn && href) {{
+        openBtn.href = href;
+        openBtn.textContent = `Open ${{bucketName}} ↗`;
+      }}
+      if (!tbodyEl) return;
+      if (!items.length) {{
+        tbodyEl.innerHTML = '<tr><td colspan="6" class="muted">No individual items in this segment.</td></tr>';
+        return;
+      }}
+      tbodyEl.innerHTML = items.map(it => {{
+        const pnlCls = Number(it.pnl || 0) >= 0 ? 'pos' : 'neg';
+        const h = String(it.href || '#');
+        const avgP = Number(it.avg_price || 0).toLocaleString('en-IN', {{ minimumFractionDigits: 1, maximumFractionDigits: 1 }});
+        const curP = Number(it.ltp || 0).toLocaleString('en-IN', {{ minimumFractionDigits: 1, maximumFractionDigits: 1 }});
+        const pct = Number(it.pnl_pct || 0).toFixed(1);
+        const pctStr = (Number(it.pnl_pct || 0) >= 0 ? '+' : '') + pct + '%';
+        return `<tr style="cursor:pointer" onclick="window.location.href='${{_escHtml(h)}}'">` +
+          `<td><strong>${{_escHtml(it.name)}}</strong><div class="muted">${{_escHtml(it.sub)}}</div></td>` +
+          `<td class="num">${{_escHtml(it.qty)}}<div class="muted">Buy Rs. ${{avgP}} / Cur ${{curP}}</div></td>` +
+          `<td class="num">${{_fmtInrJs(it.invested)}}</td>` +
+          `<td class="num"><strong>${{_fmtInrJs(it.val)}}</strong></td>` +
+          `<td class="num ${{pnlCls}}">${{_fmtInrJs(it.pnl, true)}}<div class="muted">(${{pctStr}})</div></td>` +
+          `<td><a href="${{_escHtml(h)}}" style="text-decoration:none" onclick="event.stopPropagation()">${{_renderSegBadgeJs(it.action_kind, it.rec)}}</a></td>` +
+          `</tr>`;
+      }}).join('');
+    }}
+
+    function focusPieSlice(idx) {{
+      document.querySelectorAll('.pie-slice, tr.alloc-row').forEach(el => {{
+        el.classList.toggle('active', String(el.dataset.idx) === String(idx));
+      }});
+      const slice = document.querySelector(`.pie-slice[data-idx="${{idx}}"]`);
+      if (!slice) return;
+      const pctEl = document.getElementById('pie-center-pct');
+      const lblEl = document.getElementById('pie-center-lbl');
+      const valEl = document.getElementById('pie-center-val');
+      if (pctEl) pctEl.textContent = slice.dataset.pct || '';
+      if (lblEl) {{
+        const txt = slice.dataset.label || '';
+        lblEl.textContent = txt.length > 18 ? txt.slice(0, 17) + '…' : txt;
+      }}
+      if (valEl) valEl.textContent = slice.dataset.val || '';
+      _renderSegmentTable(slice.dataset.label || '', slice.dataset.href || '');
+    }}
+
+    function openPieSegment(idx) {{
+      focusPieSlice(idx);
+      const panel = document.getElementById('segment-detail-panel');
+      if (panel) panel.scrollIntoView({{ behavior: 'smooth', block: 'nearest' }});
+    }}
+
+    async function uploadInboxFiles(ev) {{
       ev.preventDefault();
       const input = document.getElementById('inbox-file-input');
-      if (!input || !input.files || !input.files.length) {
+      if (!input || !input.files || !input.files.length) {{
         showToast('Choose one or more .csv/.xls/.xlsx files first.');
         return false;
-      }
+      }}
       const fd = new FormData();
-      for (const f of input.files) {
+      for (const f of input.files) {{
         fd.append('files', f, f.name);
-      }
+      }}
       showToast('Uploading to data/inbox/...');
-      try {
-        const res = await fetch('/api/upload', { method: 'POST', body: fd });
+      try {{
+        const res = await fetch('/api/upload', {{ method: 'POST', body: fd }});
         const out = await res.json();
         if (!res.ok || !out.ok) throw new Error(out.error || 'Upload failed');
         showToast('Saved ' + out.saved.join(', ') + '. Reloading...');
         setTimeout(() => window.location.reload(), 600);
-      } catch (err) {
+      }} catch (err) {{
         showToast('Upload error: ' + err.message, 5000);
-      }
+      }}
       return false;
-    }
+    }}
     """
     return _render_shell("Overview & Goals", "overview", s["ref_date"], body, extra_js=extra_js)
 
