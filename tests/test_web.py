@@ -279,6 +279,22 @@ class WebDashboardTests(unittest.TestCase):
         status, settings_html = self._get("/settings")
         self.assertEqual(status, 200)
         self.assertIn("Profile &amp; Goals Setup", settings_html)
+        for token in (
+            "goals-tbody",
+            "liab-tbody",
+            "bucket-tbody",
+            "child-tbody",
+            "plan-tbody",
+            "re-tbody",
+            "+ Add Goal",
+            "+ Add Loan",
+            "+ Add Broker Mapping",
+            "+ Add Child",
+            "+ Add Planned Purchase",
+            "+ Add Property / Land",
+            "Child 1 Edu",
+        ):
+            self.assertIn(token, settings_html)
 
         with open(self.profile_path, "r", encoding="utf-8") as f:
             prof = json.load(f)

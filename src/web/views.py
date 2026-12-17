@@ -2137,8 +2137,12 @@ def render_mutual_funds_page(data: dict) -> str:
     return _render_shell("Mutual Funds & Tax", "mf", mf["ref_date"], body)
 
 
+def _json_script_safe(obj: object) -> str:
+    return json.dumps(obj).replace("</", "<\\/")
+
+
 def render_settings_page(data: dict) -> str:
-    """Page 5: Browser Profile, Goals, Liabilities & Broker Tax-Bucket Editor."""
+    """Page 5: Structured Browser Editor for Investor, Goals, Loans, Children, Broker PANs & Assets."""
     ref_date = data["summary"]["ref_date"]
     cfg_bundle = data.get("config") or {}
     profile = cfg_bundle.get("profile") or {}
@@ -2149,16 +2153,107 @@ def render_settings_page(data: dict) -> str:
     corp_nps = profile.get("corporate_nps", {})
     govt = other_assets.get("fixed_income_govt", {})
 
+    goals = profile.get("goals") or []
+    liabilities = profile.get("liabilities") or []
+    children = profile.get("children") or []
+    buckets = profile.get("broker_tax_buckets") or {
+        "ICICI Direct": "Self (Primary PAN)",
+        "Zerodha": "Self (Primary PAN)",
+    }
+    real_estate = other_assets.get("real_estate_and_land") or []
+    planned = other_assets.get("planned_purchases") or []
+
+    goal_rows_html = "".join(
+        f'<tr class="dyn-row goal-row">'
+        f'<td><input class="input-sm g-label" style="width:100%;min-width:170px" placeholder="Goal name (e.g. Retirement)" value="{_e(g.get("label", ""))}">'
+        f'<input type="hidden" class="g-id" value="{_e(g.get("id", ""))}"></td>'
+        f'<td><input type="number" class="input-sm g-year" style="width:76px" value="{_e(g.get("target_year", 2035))}"></td>'
+        f'<td><input type="number" class="input-sm g-amt" style="width:115px" value="{_e(g.get("target_amount_today", 0))}"></td>'
+        f'<td><input type="number" step="0.1" class="input-sm g-inf" style="width:68px" value="{_e(g.get("inflation_pct", 7.0))}"></td>'
+        f'<td><input type="number" class="input-sm g-prio" style="width:56px" value="{_e(g.get("priority", idx + 1))}"></td>'
+        f'<td><input type="number" class="input-sm g-corp" style="width:105px" value="{_e(g.get("assigned_corpus", 0))}"></td>'
+        f'<td><input class="input-sm g-fund" style="width:100%;min-width:190px" placeholder="Preferred Direct MF" value="{_e(g.get("preferred_fund", ""))}"></td>'
+        f'<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>'
+        f'</tr>'
+        for idx, g in enumerate(goals)
+    )
+
+    liab_rows_html = "".join(
+        f'<tr class="dyn-row liab-row">'
+        f'<td><input class="input-sm l-lender" style="width:100%;min-width:160px" placeholder="Loan / Lender" value="{_e(lb.get("lender", ""))}">'
+        f'<input type="hidden" class="l-id" value="{_e(lb.get("id", ""))}"></td>'
+        f'<td><input type="number" class="input-sm l-prin" style="width:120px" value="{_e(lb.get("outstanding_principal", 0))}"></td>'
+        f'<td><input type="number" step="0.05" class="input-sm l-rate" style="width:76px" value="{_e(lb.get("interest_rate_pct", 8.5))}"></td>'
+        f'<td><input type="number" class="input-sm l-months" style="width:80px" value="{_e(lb.get("remaining_months", 0))}"></td>'
+        f'<td><input type="number" class="input-sm l-part" style="width:110px" value="{_e(lb.get("planned_part_payment", 0))}"></td>'
+        f'<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>'
+        f'</tr>'
+        for lb in liabilities
+    )
+
+    child_rows_html = "".join(
+        f'<tr class="dyn-row child-row">'
+        f'<td><input class="input-sm c-label" style="width:100%;min-width:140px" placeholder="Child label" value="{_e(ch.get("label", ""))}">'
+        f'<input type="hidden" class="c-id" value="{_e(ch.get("id", ""))}"></td>'
+        f'<td><input class="input-sm c-dob" style="width:105px" placeholder="YYYY or YYYY-MM-DD" value="{_e(ch.get("dob", ""))}"></td>'
+        f'<td><select class="input-sm c-gender"><option value="female" {"selected" if str(ch.get("gender", "")).lower() == "female" else ""}>female</option><option value="male" {"selected" if str(ch.get("gender", "")).lower() == "male" else ""}>male</option><option value="other" {"selected" if str(ch.get("gender", "")).lower() not in ("female", "male") else ""}>other</option></select></td>'
+        f'<td><select class="input-sm c-ssy"><option value="false" {"selected" if not ch.get("ssy_eligible") else ""}>No</option><option value="true" {"selected" if ch.get("ssy_eligible") else ""}>Yes</option></select></td>'
+        f'<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>'
+        f'</tr>'
+        for ch in children
+    )
+
+    bucket_rows_html = "".join(
+        f'<tr class="dyn-row bucket-row">'
+        f'<td><input class="input-sm b-broker" style="width:100%;min-width:160px" placeholder="e.g. Zerodha or Zerodha (SPOUSE02)" value="{_e(brk)}"></td>'
+        f'<td><input class="input-sm b-pan" list="tax-bucket-presets" style="width:100%;min-width:240px" placeholder="Self (Primary PAN) or Spouse (Separate Tax Bucket)" value="{_e(pan_lbl)}"></td>'
+        f'<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>'
+        f'</tr>'
+        for brk, pan_lbl in buckets.items()
+    )
+
+    re_rows_html = "".join(
+        f'<tr class="dyn-row re-row">'
+        f'<td><input class="input-sm r-name" style="width:100%;min-width:160px" placeholder="Property / Land name" value="{_e(re_item.get("name", ""))}"></td>'
+        f'<td><select class="input-sm r-type"><option value="self_occupied" {"selected" if re_item.get("type") == "self_occupied" else ""}>self_occupied</option><option value="investment_land" {"selected" if re_item.get("type") != "self_occupied" else ""}>investment_land</option></select></td>'
+        f'<td><input class="input-sm r-pdate" style="width:110px" placeholder="YYYY-MM-DD" value="{_e(re_item.get("purchase_date", ""))}"></td>'
+        f'<td><input type="number" class="input-sm r-pval" style="width:115px" value="{_e(re_item.get("purchase_value", 0))}"></td>'
+        f'<td><input type="number" class="input-sm r-cval" style="width:115px" value="{_e(re_item.get("current_est_value", 0))}"></td>'
+        f'<td><input type="number" class="input-sm r-exit" style="width:82px" placeholder="Optional" value="{_e(re_item.get("target_exit_year") or "")}"></td>'
+        f'<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>'
+        f'</tr>'
+        for re_item in real_estate
+    )
+
+    plan_rows_html = "".join(
+        f'<tr class="dyn-row plan-row">'
+        f'<td><input class="input-sm p-name" style="width:100%;min-width:170px" placeholder="Planned purchase" value="{_e(pl.get("name", ""))}"></td>'
+        f'<td><input class="input-sm p-date" style="width:115px" placeholder="YYYY-MM-DD" value="{_e(pl.get("target_date", ""))}"></td>'
+        f'<td><input type="number" class="input-sm p-cost" style="width:115px" value="{_e(pl.get("estimated_cost", 0))}"></td>'
+        f'<td><input class="input-sm p-src" style="width:100%;min-width:130px" placeholder="Funding goal id" value="{_e(pl.get("funding_source", ""))}"></td>'
+        f'<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>'
+        f'</tr>'
+        for pl in planned
+    )
+
     profile_json_pretty = json.dumps(profile, indent=2)
     assets_json_pretty = json.dumps(other_assets, indent=2)
 
     body = f"""
+    <datalist id="tax-bucket-presets">
+      <option value="Self (Primary PAN)"></option>
+      <option value="Spouse (Separate Tax Bucket)"></option>
+      <option value="Spouse (Wife PAN - Separate Tax Bucket)"></option>
+    </datalist>
+    <script id="cfg-base-profile" type="application/json">{_json_script_safe(profile)}</script>
+    <script id="cfg-base-assets" type="application/json">{_json_script_safe(other_assets)}</script>
+
     <div class="page-header">
       <div>
         <h1 class="page-title">5. Profile, Goals &amp; Account Settings</h1>
-        <p class="page-sub">Configure investor profile, spouse/children, goals, loans, and broker PAN tax-buckets directly from the browser — zero manual file editing required.</p>
+        <p class="page-sub">Edit every investor setting, goal, loan, child, broker PAN mapping, and asset using simple text boxes — add or remove rows in each section.</p>
       </div>
-      <button type="button" class="btn btn-primary" onclick="saveProfileForm()">Save Profile &amp; Goals</button>
+      <button type="button" class="btn btn-primary" onclick="saveAllSettings()">Save All Settings</button>
     </div>
 
     <div class="grid-2">
@@ -2169,7 +2264,12 @@ def render_settings_page(data: dict) -> str:
           <label class="muted">DOB (YYYY-MM-DD)<br><input id="inv-dob" class="input-sm" style="width:100%" value="{_e(inv.get('dob', '1985-01-01'))}"></label>
           <label class="muted">Retirement Age<br><input id="inv-ret" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('retirement_age', 60))}"></label>
           <label class="muted">Monthly Surplus (Rs.)<br><input id="inv-surplus" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('monthly_surplus', 0))}"></label>
-          <label class="muted">Tax Regime (new / old)<br><input id="inv-regime" class="input-sm" style="width:100%" value="{_e(inv.get('tax_regime', 'new'))}"></label>
+          <label class="muted">Tax Regime<br>
+            <select id="inv-regime" class="input-sm" style="width:100%">
+              <option value="new" {'selected' if str(inv.get('tax_regime', 'new')).lower() == 'new' else ''}>new</option>
+              <option value="old" {'selected' if str(inv.get('tax_regime', 'new')).lower() == 'old' else ''}>old</option>
+            </select>
+          </label>
           <label class="muted">Tax Slab %<br><input id="inv-slab" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('tax_slab_pct', 30))}"></label>
           <label class="muted">Annual LTCG Exempt (Rs.)<br><input id="inv-ltcg" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('annual_ltcg_exempt_limit', 125000))}"></label>
           <label class="muted">Emergency Buffer Target (Rs.)<br><input id="inv-emerg" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('min_emergency_buffer', 1000000))}"></label>
@@ -2186,6 +2286,12 @@ def render_settings_page(data: dict) -> str:
       <section class="card">
         <div class="card-header"><h2 class="card-title">Spouse PAN &amp; Govt Fixed Income Balances</h2></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label class="muted">Spouse Independent Income<br>
+            <select id="sp-indep" class="input-sm" style="width:100%">
+              <option value="false" {'selected' if not spouse.get('has_independent_income') else ''}>No</option>
+              <option value="true" {'selected' if spouse.get('has_independent_income') else ''}>Yes</option>
+            </select>
+          </label>
           <label class="muted">Spouse Tax Slab %<br><input id="sp-slab" type="number" class="input-sm" style="width:100%" value="{_e(spouse.get('tax_slab_pct', 0))}"></label>
           <label class="muted">Spouse Liquid Cash (Rs.)<br><input id="sp-cash" type="number" class="input-sm" style="width:100%" value="{_e(spouse.get('liquid_cash_and_savings', 0))}"></label>
           <label class="muted">EPF Balance (Rs.)<br><input id="g-epf" type="number" class="input-sm" style="width:100%" value="{_e(govt.get('epf_balance', 0))}"></label>
@@ -2200,25 +2306,217 @@ def render_settings_page(data: dict) -> str:
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Goals, Liabilities &amp; Broker PAN Mapping (JSON)</h2>
-          <p class="card-sub">Edit goals, liabilities, children, or <code>broker_tax_buckets</code> (e.g. map <code>"Zerodha": "Self (Primary PAN)"</code> or <code>"Zerodha (SPOUSE02)": "Spouse (Separate PAN)"</code>) and click Save.</p>
+          <h2 class="card-title">Financial Goals</h2>
+          <p class="card-sub">Edit life goals, target year, today's cost, inflation, priority rank, assigned corpus, and preferred Direct MF scheme.</p>
         </div>
-        <button type="button" class="btn btn-dark" onclick="saveRawJson()">Save Full JSON Config</button>
+        <button type="button" class="btn btn-outline" onclick="addGoalRow()">+ Add Goal</button>
       </div>
-      <div class="grid-2" style="margin-bottom:0">
-        <div>
-          <label class="muted"><strong>user_profile.json</strong> (Goals, Loans, Children, Broker Tax Buckets)</label>
-          <textarea id="raw-profile-json" style="width:100%;min-height:360px;font-family:monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:6px">{_e(profile_json_pretty)}</textarea>
-        </div>
-        <div>
-          <label class="muted"><strong>other_assets.json</strong> (Govt Balances, Real Estate, Planned Purchases)</label>
-          <textarea id="raw-assets-json" style="width:100%;min-height:360px;font-family:monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:6px">{_e(assets_json_pretty)}</textarea>
-        </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Goal Label</th><th>Target Year</th><th>Amount Today (Rs.)</th><th>Inflation %</th><th>Priority</th><th>Assigned Corpus (Rs.)</th><th>Preferred Direct MF</th><th></th></tr></thead>
+          <tbody id="goals-tbody">{goal_rows_html}</tbody>
+        </table>
       </div>
     </section>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Liabilities &amp; Loans</h2>
+            <p class="card-sub">Home loans, car loans, or other debt used for idle-liquidity prepayment checks.</p>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="addLiabilityRow()">+ Add Loan</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Lender / Loan</th><th>Principal (Rs.)</th><th>Rate %</th><th>Months Left</th><th>Planned Prepay</th><th></th></tr></thead>
+            <tbody id="liab-tbody">{liab_rows_html}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Broker &amp; Account PAN Mapping</h2>
+            <p class="card-sub">Map broker accounts (e.g. <code>ICICI Direct</code>, <code>Zerodha</code>, <code>Zerodha (SELF01)</code>, <code>Zerodha (SPOUSE02)</code>) to PAN tax buckets.</p>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="addBucketRow()">+ Add Broker Mapping</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Broker / Account Name</th><th>Tax Bucket Label</th><th></th></tr></thead>
+            <tbody id="bucket-tbody">{bucket_rows_html}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Children Accounts</h2>
+            <p class="card-sub">Used for Sec 64(1A) clubbing rules &amp; SSY eligibility checks (optional).</p>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="addChildRow()">+ Add Child</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Name / Label</th><th>DOB / Year</th><th>Gender</th><th>SSY Eligible</th><th></th></tr></thead>
+            <tbody id="child-tbody">{child_rows_html}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Planned Purchases (Next 24 Months)</h2>
+            <p class="card-sub">Large upcoming expenses reserved from idle cash before equity deployment.</p>
+          </div>
+          <button type="button" class="btn btn-outline" onclick="addPlannedRow()">+ Add Planned Purchase</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Purchase Name</th><th>Target Date</th><th>Est. Cost (Rs.)</th><th>Funding Source</th><th></th></tr></thead>
+            <tbody id="plan-tbody">{plan_rows_html}</tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Real Estate &amp; Land</h2>
+          <p class="card-sub">Track self-occupied property and investment land for illiquidity cap &amp; net worth calculations.</p>
+        </div>
+        <button type="button" class="btn btn-outline" onclick="addRealEstateRow()">+ Add Property / Land</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Property Name</th><th>Type</th><th>Purchase Date</th><th>Purchase Value</th><th>Current Est. Value</th><th>Exit Year</th><th></th></tr></thead>
+          <tbody id="re-tbody">{re_rows_html}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-bottom:18px">
+      <button type="button" class="btn btn-primary" onclick="saveAllSettings()">Save All Settings</button>
+    </div>
+
+    <details class="card">
+      <summary style="cursor:pointer;font-weight:600;color:var(--muted)">Advanced: View / Save Raw JSON Config (Optional)</summary>
+      <div class="grid-2" style="margin-top:12px;margin-bottom:0">
+        <div>
+          <label class="muted"><strong>user_profile.json</strong></label>
+          <textarea id="raw-profile-json" style="width:100%;min-height:260px;font-family:monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:6px">{_e(profile_json_pretty)}</textarea>
+        </div>
+        <div>
+          <label class="muted"><strong>other_assets.json</strong></label>
+          <textarea id="raw-assets-json" style="width:100%;min-height:260px;font-family:monospace;font-size:12px;padding:10px;border:1px solid var(--border);border-radius:8px;margin-top:6px">{_e(assets_json_pretty)}</textarea>
+        </div>
+      </div>
+      <div style="margin-top:10px;text-align:right">
+        <button type="button" class="btn btn-dark" onclick="saveRawJson()">Save Raw JSON</button>
+      </div>
+    </details>
     """
 
     extra_js = r"""
+    function _slugify(txt, prefix) {
+      const s = String(txt || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      return s || (prefix + '_' + Date.now());
+    }
+
+    function addGoalRow() {
+      const tb = document.getElementById('goals-tbody');
+      const prio = tb.querySelectorAll('tr').length + 1;
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row goal-row';
+      tr.innerHTML =
+        '<td><input class="input-sm g-label" style="width:100%;min-width:170px" placeholder="Goal name (e.g. Retirement)">' +
+        '<input type="hidden" class="g-id" value=""></td>' +
+        '<td><input type="number" class="input-sm g-year" style="width:76px" value="2035"></td>' +
+        '<td><input type="number" class="input-sm g-amt" style="width:115px" value="1000000"></td>' +
+        '<td><input type="number" step="0.1" class="input-sm g-inf" style="width:68px" value="7.0"></td>' +
+        '<td><input type="number" class="input-sm g-prio" style="width:56px" value="' + prio + '"></td>' +
+        '<td><input type="number" class="input-sm g-corp" style="width:105px" value="0"></td>' +
+        '<td><input class="input-sm g-fund" style="width:100%;min-width:190px" placeholder="Preferred Direct MF"></td>' +
+        '<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>';
+      tb.appendChild(tr);
+    }
+
+    function addLiabilityRow() {
+      const tb = document.getElementById('liab-tbody');
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row liab-row';
+      tr.innerHTML =
+        '<td><input class="input-sm l-lender" style="width:100%;min-width:160px" placeholder="Loan / Lender">' +
+        '<input type="hidden" class="l-id" value=""></td>' +
+        '<td><input type="number" class="input-sm l-prin" style="width:120px" value="0"></td>' +
+        '<td><input type="number" step="0.05" class="input-sm l-rate" style="width:76px" value="8.5"></td>' +
+        '<td><input type="number" class="input-sm l-months" style="width:80px" value="60"></td>' +
+        '<td><input type="number" class="input-sm l-part" style="width:110px" value="0"></td>' +
+        '<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>';
+      tb.appendChild(tr);
+    }
+
+    function addBucketRow() {
+      const tb = document.getElementById('bucket-tbody');
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row bucket-row';
+      tr.innerHTML =
+        '<td><input class="input-sm b-broker" style="width:100%;min-width:160px" placeholder="e.g. Zerodha (SPOUSE02)"></td>' +
+        '<td><input class="input-sm b-pan" list="tax-bucket-presets" style="width:100%;min-width:240px" placeholder="Self (Primary PAN) or Spouse (Separate Tax Bucket)"></td>' +
+        '<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>';
+      tb.appendChild(tr);
+    }
+
+    function addChildRow() {
+      const tb = document.getElementById('child-tbody');
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row child-row';
+      tr.innerHTML =
+        '<td><input class="input-sm c-label" style="width:100%;min-width:140px" placeholder="Child label">' +
+        '<input type="hidden" class="c-id" value=""></td>' +
+        '<td><input class="input-sm c-dob" style="width:105px" placeholder="YYYY or YYYY-MM-DD" value="2020"></td>' +
+        '<td><select class="input-sm c-gender"><option value="female">female</option><option value="male">male</option><option value="other">other</option></select></td>' +
+        '<td><select class="input-sm c-ssy"><option value="false">No</option><option value="true">Yes</option></select></td>' +
+        '<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>';
+      tb.appendChild(tr);
+    }
+
+    function addPlannedRow() {
+      const tb = document.getElementById('plan-tbody');
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row plan-row';
+      tr.innerHTML =
+        '<td><input class="input-sm p-name" style="width:100%;min-width:170px" placeholder="Planned purchase"></td>' +
+        '<td><input class="input-sm p-date" style="width:115px" placeholder="YYYY-MM-DD" value="2028-01-01"></td>' +
+        '<td><input type="number" class="input-sm p-cost" style="width:115px" value="0"></td>' +
+        '<td><input class="input-sm p-src" style="width:100%;min-width:130px" placeholder="Funding goal id"></td>' +
+        '<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>';
+      tb.appendChild(tr);
+    }
+
+    function addRealEstateRow() {
+      const tb = document.getElementById('re-tbody');
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row re-row';
+      tr.innerHTML =
+        '<td><input class="input-sm r-name" style="width:100%;min-width:160px" placeholder="Property / Land name"></td>' +
+        '<td><select class="input-sm r-type"><option value="self_occupied">self_occupied</option><option value="investment_land">investment_land</option></select></td>' +
+        '<td><input class="input-sm r-pdate" style="width:110px" placeholder="YYYY-MM-DD" value="2020-01-01"></td>' +
+        '<td><input type="number" class="input-sm r-pval" style="width:115px" value="0"></td>' +
+        '<td><input type="number" class="input-sm r-cval" style="width:115px" value="0"></td>' +
+        '<td><input type="number" class="input-sm r-exit" style="width:82px" placeholder="Optional"></td>' +
+        '<td><button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button></td>';
+      tb.appendChild(tr);
+    }
+
     async function postConfig(profileObj, assetsObj) {
       showToast('Saving configuration...');
       const res = await fetch('/api/config', {
@@ -2232,10 +2530,11 @@ def render_settings_page(data: dict) -> str:
       setTimeout(() => window.location.href = '/', 600);
     }
 
-    async function saveProfileForm() {
+    async function saveAllSettings() {
       try {
-        const profile = JSON.parse(document.getElementById('raw-profile-json').value);
-        const assets = JSON.parse(document.getElementById('raw-assets-json').value);
+        const profile = JSON.parse(document.getElementById('cfg-base-profile').textContent || '{}');
+        const assets = JSON.parse(document.getElementById('cfg-base-assets').textContent || '{}');
+
         profile.investor = profile.investor || {};
         profile.investor.name = document.getElementById('inv-name').value.trim();
         profile.investor.dob = document.getElementById('inv-dob').value.trim();
@@ -2246,16 +2545,94 @@ def render_settings_page(data: dict) -> str:
         profile.investor.annual_ltcg_exempt_limit = parseFloat(document.getElementById('inv-ltcg').value || '125000');
         profile.investor.min_emergency_buffer = parseFloat(document.getElementById('inv-emerg').value || '1000000');
         profile.investor.liquid_cash_and_savings = parseFloat(document.getElementById('inv-cash').value || '0');
+
         profile.corporate_nps = profile.corporate_nps || {};
         profile.corporate_nps.enrolled = document.getElementById('nps-enrolled').value === 'true';
+
         profile.spouse = profile.spouse || {};
+        profile.spouse.has_independent_income = document.getElementById('sp-indep').value === 'true';
         profile.spouse.tax_slab_pct = parseFloat(document.getElementById('sp-slab').value || '0');
         profile.spouse.liquid_cash_and_savings = parseFloat(document.getElementById('sp-cash').value || '0');
+
+        profile.goals = Array.from(document.querySelectorAll('#goals-tbody tr.goal-row')).map(tr => {
+          const label = tr.querySelector('.g-label').value.trim();
+          const gid = tr.querySelector('.g-id').value.trim() || _slugify(label, 'goal');
+          return {
+            id: gid,
+            label,
+            target_year: parseInt(tr.querySelector('.g-year').value || '2035', 10),
+            target_amount_today: parseFloat(tr.querySelector('.g-amt').value || '0'),
+            inflation_pct: parseFloat(tr.querySelector('.g-inf').value || '7.0'),
+            priority: parseInt(tr.querySelector('.g-prio').value || '1', 10),
+            assigned_corpus: parseFloat(tr.querySelector('.g-corp').value || '0'),
+            preferred_fund: tr.querySelector('.g-fund').value.trim(),
+          };
+        }).filter(g => g.label);
+
+        profile.liabilities = Array.from(document.querySelectorAll('#liab-tbody tr.liab-row')).map(tr => {
+          const lender = tr.querySelector('.l-lender').value.trim();
+          const lid = tr.querySelector('.l-id').value.trim() || _slugify(lender, 'loan');
+          return {
+            id: lid,
+            lender,
+            outstanding_principal: parseFloat(tr.querySelector('.l-prin').value || '0'),
+            interest_rate_pct: parseFloat(tr.querySelector('.l-rate').value || '0'),
+            remaining_months: parseInt(tr.querySelector('.l-months').value || '0', 10),
+            planned_part_payment: parseFloat(tr.querySelector('.l-part').value || '0'),
+          };
+        }).filter(lb => lb.lender);
+
+        profile.children = Array.from(document.querySelectorAll('#child-tbody tr.child-row')).map(tr => {
+          const label = tr.querySelector('.c-label').value.trim();
+          const cid = tr.querySelector('.c-id').value.trim() || _slugify(label, 'child');
+          const dobRaw = tr.querySelector('.c-dob').value.trim();
+          const dobVal = /^\d{4}$/.test(dobRaw) ? parseInt(dobRaw, 10) : dobRaw;
+          return {
+            id: cid,
+            label,
+            dob: dobVal,
+            gender: tr.querySelector('.c-gender').value,
+            ssy_eligible: tr.querySelector('.c-ssy').value === 'true',
+          };
+        }).filter(ch => ch.label);
+
+        const buckets = {};
+        document.querySelectorAll('#bucket-tbody tr.bucket-row').forEach(tr => {
+          const brk = tr.querySelector('.b-broker').value.trim();
+          const pan = tr.querySelector('.b-pan').value.trim();
+          if (brk && pan) buckets[brk] = pan;
+        });
+        profile.broker_tax_buckets = buckets;
+
         assets.fixed_income_govt = assets.fixed_income_govt || {};
         assets.fixed_income_govt.epf_balance = parseFloat(document.getElementById('g-epf').value || '0');
         assets.fixed_income_govt.ppf_balance = parseFloat(document.getElementById('g-ppf').value || '0');
         assets.fixed_income_govt.nps_balance = parseFloat(document.getElementById('g-nps').value || '0');
         assets.fixed_income_govt.ssy_balance = parseFloat(document.getElementById('g-ssy').value || '0');
+
+        assets.real_estate_and_land = Array.from(document.querySelectorAll('#re-tbody tr.re-row')).map(tr => {
+          const name = tr.querySelector('.r-name').value.trim();
+          const exitRaw = tr.querySelector('.r-exit').value.trim();
+          return {
+            name,
+            type: tr.querySelector('.r-type').value,
+            purchase_date: tr.querySelector('.r-pdate').value.trim(),
+            purchase_value: parseFloat(tr.querySelector('.r-pval').value || '0'),
+            current_est_value: parseFloat(tr.querySelector('.r-cval').value || '0'),
+            target_exit_year: exitRaw ? parseInt(exitRaw, 10) : null,
+          };
+        }).filter(r => r.name);
+
+        assets.planned_purchases = Array.from(document.querySelectorAll('#plan-tbody tr.plan-row')).map(tr => {
+          const name = tr.querySelector('.p-name').value.trim();
+          return {
+            name,
+            target_date: tr.querySelector('.p-date').value.trim(),
+            estimated_cost: parseFloat(tr.querySelector('.p-cost').value || '0'),
+            funding_source: tr.querySelector('.p-src').value.trim(),
+          };
+        }).filter(p => p.name);
+
         await postConfig(profile, assets);
       } catch (err) {
         showToast('Save error: ' + err.message, 6000);
