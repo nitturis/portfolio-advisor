@@ -1,5 +1,6 @@
 """Portfolio loading, inbox upload handling, and live market refresh service for the web UI."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime
 import json
@@ -32,6 +33,8 @@ from src.analytics.reports import (
 )
 from src.analytics.transactions import analyze_icici_equity_ledger
 from src.ingest.fundamentals import (
+    NseSession,
+    _is_financial_sector,
     fetch_symbol_fundamentals,
     load_fundamentals_cache,
     refresh_equity_fundamentals,
@@ -265,14 +268,32 @@ def load_portfolio_dashboard(
             load_verification_cache(cfg.verifications_cache_path)
         )
         sector_kpis = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
-        if refresh_live and not holdings.empty:
-            for sym_k, fdata in (fundamentals or {}).items():
-                if sym_k not in sector_kpis:
-                    sk = fetch_sector_kpis_for_symbol(sym_k, industry=str(fdata.get("industry") or ""))
-                    if any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
-                        sector_kpis[sym_k] = sk
-            if sector_kpis:
-                save_sector_kpis_cache(cfg.sector_kpis_cache_path, sector_kpis)
+        if refresh_live and not holdings.empty and fundamentals:
+            target_syms = [
+                (sym_k, str(fdata.get("industry") or ""))
+                for sym_k, fdata in fundamentals.items()
+                if sym_k not in sector_kpis
+                and (
+                    _is_financial_sector(fdata.get("industry"))
+                    or any(k in str(fdata.get("industry") or "").lower() for k in ("infra", "capital goods", "engineering", "construction"))
+                )
+            ][:16]
+            if target_syms:
+                shared_sess = NseSession()
+
+                def _fetch_sk_pair(pair: tuple[str, str]) -> tuple[str, dict | None]:
+                    s_name, ind = pair
+                    try:
+                        return s_name, fetch_sector_kpis_for_symbol(s_name, industry=ind, session=shared_sess)
+                    except Exception:
+                        return s_name, None
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    for s_name, sk in pool.map(_fetch_sk_pair, target_syms):
+                        if sk and any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
+                            sector_kpis[s_name] = sk
+                if sector_kpis:
+                    save_sector_kpis_cache(cfg.sector_kpis_cache_path, sector_kpis)
 
         if write_reports and not holdings.empty:
             tx_df = load_icici_equity_transactions(cfg.inbox_dir)
@@ -497,35 +518,48 @@ def refresh_watchlist_metrics(
     fetcher=None,
     sector_fetcher=None,
 ) -> dict:
-    """Fetch live NSE/Screener fundamentals and Sector KPIs for all watchlist symbols."""
+    """Fetch live NSE/Screener fundamentals and Sector KPIs for all watchlist symbols concurrently."""
     with _REFRESH_LOCK:
         wl = load_json(cfg.watchlist_path) or {}
         items = list(wl.get("items") or [])
         fund_map = load_fundamentals_cache(cfg.fundamentals_cache_path)
         sk_map = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
-        refreshed = 0
-        for item in items:
-            sym = str(item.get("symbol") or "").strip().upper()
-            if not sym:
-                continue
+        shared_sess = NseSession()
+
+        syms = [str(it.get("symbol") or "").strip().upper() for it in items if str(it.get("symbol") or "").strip()]
+
+        def _fetch_one(sym: str) -> tuple[str, dict | None, dict | None]:
             try:
                 fdata = (
                     fetcher(sym, fund_map.get(sym))
                     if fetcher is not None
-                    else fetch_symbol_fundamentals(sym, cached_entry=fund_map.get(sym))
+                    else fetch_symbol_fundamentals(sym, cached_entry=fund_map.get(sym), session=shared_sess)
                 )
-                if fdata:
-                    fund_map[sym] = fdata
-                    refreshed += 1
-                sk = (
-                    sector_fetcher(sym, str((fdata or {}).get("industry") or ""))
-                    if sector_fetcher is not None
-                    else fetch_sector_kpis_for_symbol(sym, industry=str((fdata or {}).get("industry") or ""))
-                )
-                if sk and any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
-                    sk_map[sym] = sk
             except Exception:
-                continue
+                fdata = None
+            sk = None
+            try:
+                ind = str((fdata or fund_map.get(sym) or {}).get("industry") or "")
+                sk = (
+                    sector_fetcher(sym, ind)
+                    if sector_fetcher is not None
+                    else fetch_sector_kpis_for_symbol(sym, industry=ind, session=shared_sess)
+                )
+            except Exception:
+                sk = None
+            return sym, fdata, sk
+
+        refreshed = 0
+        if syms:
+            workers = min(4, len(syms))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for sym, fdata, sk in pool.map(_fetch_one, syms):
+                    if fdata:
+                        fund_map[sym] = fdata
+                        refreshed += 1
+                    if sk and any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
+                        sk_map[sym] = sk
+
         save_fundamentals_cache(cfg.fundamentals_cache_path, fund_map)
         save_sector_kpis_cache(cfg.sector_kpis_cache_path, sk_map)
     return {"ok": True, "refreshed": refreshed, "total": len(items)}

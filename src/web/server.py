@@ -6,8 +6,10 @@ from email.policy import default as email_policy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import threading
+import time
 import traceback
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from src.web.service import (
     CSV_TEMPLATES,
@@ -52,6 +54,37 @@ def parse_multipart_files(content_type: str, body: bytes) -> list[tuple[str, byt
 
 def make_handler(cfg: AdvisorConfig):
     """Build a request handler class bound to `cfg`."""
+    jobs_lock = threading.Lock()
+    refresh_jobs: dict[str, dict] = {}
+
+    def _start_bg_job(kind: str, fn) -> str:
+        job_id = f"{kind}-{int(time.time() * 1000)}"
+        with jobs_lock:
+            refresh_jobs[job_id] = {"ok": True, "job_id": job_id, "status": "running", "kind": kind}
+
+        def _worker() -> None:
+            try:
+                result = fn()
+                with jobs_lock:
+                    refresh_jobs[job_id] = {
+                        "ok": True,
+                        "job_id": job_id,
+                        "status": "done",
+                        "kind": kind,
+                        "result": result,
+                    }
+            except Exception as exc:
+                with jobs_lock:
+                    refresh_jobs[job_id] = {
+                        "ok": False,
+                        "job_id": job_id,
+                        "status": "error",
+                        "kind": kind,
+                        "error": str(exc),
+                    }
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return job_id
 
     class PortfolioHandler(BaseHTTPRequestHandler):
         server_version = "PortfolioAdvisorHTTP/1.0"
@@ -64,27 +97,45 @@ def make_handler(cfg: AdvisorConfig):
 
         def _send_html(self, status: int, html_text: str) -> None:
             raw = html_text.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _send_json(self, status: int, payload: dict) -> None:
             raw = json.dumps(payload, default=str).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def do_GET(self) -> None:
-            path = urlparse(self.path).path.rstrip("/") or "/"
+            parsed_url = urlparse(self.path)
+            path = parsed_url.path.rstrip("/") or "/"
+            query = parse_qs(parsed_url.query)
             try:
                 if path == "/health":
                     self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/refresh-status":
+                    job_id = str((query.get("id") or [""])[0]).strip()
+                    with jobs_lock:
+                        job = dict(refresh_jobs.get(job_id) or {})
+                    if not job:
+                        self._send_json(404, {"ok": False, "error": f"Unknown job id: {job_id}"})
+                        return
+                    self._send_json(200, job)
                     return
 
                 if path.startswith("/api/template/"):
@@ -123,7 +174,10 @@ def make_handler(cfg: AdvisorConfig):
                 self._send_json(500, {"ok": False, "error": str(exc), "trace": traceback.format_exc()})
 
         def do_POST(self) -> None:
-            path = urlparse(self.path).path.rstrip("/") or "/"
+            parsed_url = urlparse(self.path)
+            path = parsed_url.path.rstrip("/") or "/"
+            query = parse_qs(parsed_url.query)
+            is_async = str((query.get("async") or [""])[0]).strip() in ("1", "true", "yes")
             try:
                 length = int(self.headers.get("Content-Length") or "0")
             except ValueError:
@@ -154,6 +208,18 @@ def make_handler(cfg: AdvisorConfig):
                 return
 
             if path == "/api/refresh":
+                if is_async:
+                    def _run_full() -> dict:
+                        data = load_portfolio_dashboard(cfg, refresh_live=True, write_reports=True)
+                        return {
+                            "ok": True,
+                            "ref_date": data["summary"]["ref_date"],
+                            "refresh_stats": data["refresh_stats"],
+                        }
+
+                    job_id = _start_bg_job("full-refresh", _run_full)
+                    self._send_json(202, {"ok": True, "status": "running", "job_id": job_id})
+                    return
                 try:
                     data = load_portfolio_dashboard(cfg, refresh_live=True, write_reports=True)
                     self._send_json(
@@ -220,6 +286,10 @@ def make_handler(cfg: AdvisorConfig):
                 return
 
             if path == "/api/watchlist/refresh":
+                if is_async:
+                    job_id = _start_bg_job("watchlist-refresh", lambda: refresh_watchlist_metrics(cfg))
+                    self._send_json(202, {"ok": True, "status": "running", "job_id": job_id})
+                    return
                 try:
                     res = refresh_watchlist_metrics(cfg)
                     self._send_json(200, res)

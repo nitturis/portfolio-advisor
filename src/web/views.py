@@ -601,21 +601,49 @@ async function copyText(txt, toastMsg) {
   }
 }
 
+async function _pollRefreshJob(jobId, btn, idleLabel, onDone) {
+  const t0 = Date.now();
+  while (true) {
+    await new Promise(r => setTimeout(r, 1500));
+    const sec = Math.max(1, Math.round((Date.now() - t0) / 1000));
+    if (btn) btn.textContent = 'Refreshing... (' + sec + 's)';
+    const stRes = await fetch('/api/refresh-status?id=' + encodeURIComponent(jobId));
+    const st = await stRes.json();
+    if (!stRes.ok) throw new Error(st.error || 'Status check failed');
+    if (st.status === 'done') {
+      if (onDone) onDone(st.result || {});
+      return;
+    }
+    if (st.status === 'error') {
+      throw new Error(st.error || 'Refresh failed');
+    }
+  }
+}
+
 async function refreshLiveMarket() {
+  if (window.__refreshLiveBusy) return;
+  window.__refreshLiveBusy = true;
   const btn = document.getElementById('btn-refresh-live');
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'Refreshing AMFI + Yahoo + NSE + Screener...';
+    btn.textContent = 'Starting refresh...';
   }
-  showToast('Fetching live NAVs, prices, NSE P/E, FII/DII, and Screener YoY...', 15000);
+  showToast('Fetching live NAVs, prices, NSE P/E, FII/DII, and Screener YoY in background...', 15000);
   try {
-    const res = await fetch('/api/refresh', { method: 'POST' });
+    const res = await fetch('/api/refresh?async=1', { method: 'POST' });
     const data = await res.json();
     if (!res.ok || !data.ok) throw new Error(data.error || 'Refresh failed');
-    showToast('Refreshed! Reloading page with live market data...');
-    setTimeout(() => window.location.reload(), 600);
+    if (data.status === 'running' && data.job_id) {
+      await _pollRefreshJob(data.job_id, btn, 'Refresh Live Prices & YoY', () => {
+        showToast('Refreshed! Reloading page with live market data...');
+      });
+    } else {
+      showToast('Refreshed! Reloading page with live market data...');
+    }
+    setTimeout(() => window.location.reload(), 500);
   } catch (err) {
     showToast('Refresh error: ' + err.message, 6000);
+    window.__refreshLiveBusy = false;
     if (btn) {
       btn.disabled = false;
       btn.textContent = 'Refresh Live Prices & YoY';
@@ -2898,9 +2926,15 @@ def render_opportunities_page(data: dict) -> str:
             f'<div class="sig-pills">{pillars_html}</div>'
         )
         ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
+        repl_qty = max(1, int(min(25000.0, float(r.get("cap_room") or 25000.0)) // cmp_px)) if (okind == "WATCH" and score >= 68 and cmp_px > 0) else 0
         buy_btn = (
             _broker_action_buttons("Zerodha", sym, "BUY", r["buy_qty"], cmp_px, label=f"Kite BUY {r['buy_qty']}")
-            if r.get("buy_qty", 0) > 0 else ""
+            if r.get("buy_qty", 0) > 0
+            else (
+                f'<div class="muted" style="font-size:11px;margin-bottom:4px">Replacement size: ~<strong>{repl_qty} sh</strong> (Rs. 25k via exits)</div>'
+                + _broker_action_buttons("Zerodha", sym, "BUY", repl_qty, cmp_px, label=f"Kite Replace {repl_qty}")
+                if repl_qty > 0 else ""
+            )
         )
         v_obj = verif_map.get(sym)
         rows_html.append(
@@ -2918,7 +2952,7 @@ def render_opportunities_page(data: dict) -> str:
         )
 
     cap_note = (
-        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>IPS Stock Count Guardrail:</strong> You currently hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities (target 15–20). Prefer upgrading/replacing weak exits before adding brand-new tickers.</div>'
+        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>Why New Direct BUYs Are Paused (IPS Stock Cap):</strong> You hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities vs the <strong>15–20</strong> IPS limit. Strong existing core holdings below the 8% cap qualify for <strong>BUY / ACCUMULATE</strong>, while new tickers scoring &ge; 68 show as <strong>WATCH (IPS &gt;20 Stock Cap)</strong> with replacement quantities to fund after executing exits on <a href="/stocks">Tab 2: Stocks &amp; ETFs</a>. Monthly fresh capital is routed to your Goal SIPs on <a href="/mutual-funds">Tab 3: Mutual Funds</a>.</div>'
         if opp.get("stock_cap_alert") else ""
     )
 
@@ -3002,15 +3036,24 @@ def render_opportunities_page(data: dict) -> str:
     }
 
     async function refreshWatchlist(btn) {
-      if (btn) { btn.disabled = true; btn.textContent = 'Refreshing...'; }
+      if (window.__wlRefreshBusy) return;
+      window.__wlRefreshBusy = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Starting refresh...'; }
       try {
-        const res = await fetch('/api/watchlist/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const res = await fetch('/api/watchlist/refresh?async=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
         const out = await res.json();
         if (!res.ok || !out.ok) throw new Error(out.error || 'Refresh failed');
-        showToast('Refreshed ' + out.refreshed + '/' + out.total + ' watchlist symbols.');
-        setTimeout(() => window.location.reload(), 500);
+        if (out.status === 'running' && out.job_id) {
+          await _pollRefreshJob(out.job_id, btn, 'Refresh Watchlist Metrics', (r) => {
+            showToast('Refreshed ' + (r.refreshed || 0) + '/' + (r.total || 0) + ' watchlist symbols.');
+          });
+        } else {
+          showToast('Refreshed ' + (out.refreshed || 0) + '/' + (out.total || 0) + ' watchlist symbols.');
+        }
+        setTimeout(() => window.location.reload(), 400);
       } catch (err) {
         showToast('Refresh error: ' + err.message, 5000);
+        window.__wlRefreshBusy = false;
         if (btn) { btn.disabled = false; btn.textContent = 'Refresh Watchlist Metrics'; }
       }
     }
