@@ -11,7 +11,10 @@ import pandas as pd
 
 from src.analytics.ai_verifier import (
     enrich_verifications_with_freshness,
+    latest_decisions_by_symbol,
+    load_decision_history,
     load_verification_cache,
+    record_decision_action,
     run_ollama_pre_exit_verify,
 )
 from src.analytics.reports import (
@@ -52,6 +55,7 @@ class AdvisorConfig:
     fundamentals_cache_path: str = "data/cache/stock_fundamentals.json"
     mf_analytics_cache_path: str = "data/cache/mf_analytics.json"
     verifications_cache_path: str = "data/cache/pre_exit_verifications.json"
+    decision_history_path: str = "data/cache/decision_history.json"
     reports_dir: str = "reports"
 
 
@@ -282,6 +286,9 @@ def load_portfolio_dashboard(
         verifications=cached_verifs,
     )
     stocks["verifications"] = cached_verifs
+    dec_hist = load_decision_history(cfg.decision_history_path)
+    stocks["decision_history"] = dec_hist
+    stocks["latest_decisions"] = latest_decisions_by_symbol(dec_hist)
     mutual_funds = build_mutual_funds_data(
         holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats
     )
@@ -362,3 +369,21 @@ def verify_pre_exit_symbol(
         cache_path=cfg.verifications_cache_path,
         force=force,
     )
+
+
+def record_portfolio_decision(cfg: AdvisorConfig, payload: dict) -> dict:
+    """Persist an explicit human approval / execution / deferral decision for a symbol."""
+    with _REFRESH_LOCK:
+        entry = record_decision_action(
+            history_path=cfg.decision_history_path,
+            symbol=str(payload.get("symbol") or ""),
+            decision=str(payload.get("decision") or ""),
+            call=str(payload.get("call") or ""),
+            score=payload.get("score"),
+            coverage_pct=payload.get("coverage_pct"),
+            price=float(payload.get("price") or 0.0),
+            qty=int(payload.get("qty") or 0),
+            tax_bucket=str(payload.get("tax_bucket") or ""),
+            note=str(payload.get("note") or ""),
+        )
+    return {"ok": True, "entry": entry}

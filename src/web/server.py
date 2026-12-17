@@ -13,6 +13,7 @@ from src.web.service import (
     CSV_TEMPLATES,
     AdvisorConfig,
     load_portfolio_dashboard,
+    record_portfolio_decision,
     save_inbox_upload,
     save_user_config,
     verify_pre_exit_symbol,
@@ -184,6 +185,17 @@ def make_handler(cfg: AdvisorConfig):
                         profile=req_json.get("profile"),
                         other_assets=req_json.get("other_assets"),
                     )
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/decision":
+                try:
+                    req_json = json.loads(body.decode("utf-8") or "{}")
+                    res = record_portfolio_decision(cfg, req_json)
                     self._send_json(200, res)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})

@@ -791,6 +791,10 @@ def build_stocks_data(
             ai_v["quant_score"] = q_eval["score"]
             ai_v["quant_action_kind"] = q_eval["action_kind"]
             ai_v["consistency_kind"] = q_eval["consistency_kind"]
+            ai_v["coverage_pct"] = q_eval["coverage_pct"]
+            ai_v["quality_score"] = q_eval["quality_score"]
+            ai_v["trajectory"] = q_eval["trajectory"]
+            ai_v["valuation_label"] = q_eval["valuation_label"]
         return ai_v, q_eval
 
     for row_list in (loss_tails, micro_gains, core_positions, cross_accounts):
@@ -823,7 +827,9 @@ def build_stocks_data(
         })
     pre_exit_prompts.sort(
         key=lambda item: (
-            0 if item["quant_eval"]["action_kind"] == "SELL" else (1 if item["quant_eval"]["action_kind"] == "TRIM" else 2),
+            0 if item["quant_eval"]["action_kind"] == "SELL"
+            else (1 if item["quant_eval"]["action_kind"] == "TRIM"
+                  else (2 if item["quant_eval"]["action_kind"] == "VERIFY" else 3)),
             int(item["quant_eval"]["score"]),
             item["symbol"],
         )
@@ -856,9 +862,13 @@ def _fmt_ai_md(ai_v: dict | None) -> str:
     stale = " · Stale >7d" if ai_v.get("is_stale") else ""
     q_call = ai_v.get("quant_call")
     q_score = ai_v.get("quant_score")
-    if q_call and q_call != ai_v.get("call") and ai_v.get("consistency_kind") in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD"):
-        return f" · **Quant: {q_call} ({q_score}/100)** vs AI {ai_v['call']} ({ai_v['summary']}{stale})"
-    return f" · **AI: {ai_v['call']}** (Quant {q_score}/100 · {ai_v['summary']}{stale})"
+    cov = ai_v.get("coverage_pct")
+    cov_str = f" · Cov {cov}%" if cov is not None else ""
+    if q_call and q_call != ai_v.get("call") and ai_v.get("consistency_kind") in (
+        "HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD", "CORE_CONFLICT", "INSUFFICIENT_DATA"
+    ):
+        return f" · **Quant: {q_call} ({q_score}/100{cov_str})** vs AI {ai_v['call']} ({ai_v['summary']}{stale})"
+    return f" · **AI: {ai_v['call']}** (Quant {q_score}/100{cov_str} · {ai_v['summary']}{stale})"
 
 
 def build_stocks_report(

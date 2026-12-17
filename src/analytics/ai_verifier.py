@@ -13,6 +13,7 @@ from src.ingest.fundamentals import NseSession, _is_financial_sector
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_CACHE_PATH = "data/cache/pre_exit_verifications.json"
+DEFAULT_DECISION_HISTORY_PATH = "data/cache/decision_history.json"
 PREFERRED_MODELS = ("qwen3:latest", "llama3.2:latest", "qwen3.8:latest", "deepseek-r1:latest")
 
 
@@ -259,146 +260,241 @@ def evaluate_pre_exit_quantitatively(
     ai_entry: dict | None = None,
     holding_ctx: dict | None = None,
 ) -> dict:
-    """Compute a deterministic 0-100 Quantitative IPS [1.3.D] scorecard resolving mixed/hedged AI answers."""
+    """Compute a coverage-normalized 0-100 Quantitative IPS scorecard with 3 axes (Quality/Trajectory/Valuation)."""
     f = fund or {}
     h = holding_ctx or {}
     ai_gist = extract_ai_verdict_gist(ai_entry)
     ans_upper = str((ai_entry or {}).get("answer") or "").upper()
     is_fin = _is_financial_sector(f.get("industry"))
 
-    # Pillar 1: Capital Efficiency (0-25)
+    earned = 0
+    avail = 0
+    q_earned = 0
+    q_avail = 0
+    pillars: list[str] = []
+
+    # Pillar 1: Capital Efficiency (0-25 when available)
     roe = _num_val(f.get("roe"))
     roce = _num_val(f.get("roce"))
+    p1_pct = None
     if is_fin and roe is not None:
         p1 = 25 if roe >= 13.0 else (16 if roe >= 10.0 else (9 if roe >= 8.0 else 0))
-        p1_lbl = f"ROE {roe:.1f}%: {p1}/25"
+        earned += p1
+        avail += 25
+        q_earned += p1
+        q_avail += 25
+        p1_pct = round(p1 / 25 * 100)
+        pillars.append(f"ROE {roe:.1f}%: {p1}/25")
     elif roce is not None:
         p1 = 25 if roce >= 15.0 else (16 if roce >= 12.0 else (8 if roce >= 8.0 else 0))
-        p1_lbl = f"ROCE {roce:.1f}%: {p1}/25"
+        earned += p1
+        avail += 25
+        q_earned += p1
+        q_avail += 25
+        p1_pct = round(p1 / 25 * 100)
+        pillars.append(f"ROCE {roce:.1f}%: {p1}/25")
     else:
-        p1 = 8
-        p1_lbl = "ROCE N/A: 8/25"
+        pillars.append("Capital Eff: N/A (excluded)")
 
-    # Pillar 2: Earnings & Profitability (0-25)
+    # Pillar 2: Earnings & Profitability (0-25 when available)
     eps_neg = bool(f.get("eps_negative"))
     p_ttm = _num_val(f.get("profit_ttm"))
     p_5y = _num_val(f.get("profit_5y"))
-    pe = _num_val(f.get("pe"))
-    if eps_neg or (p_ttm is not None and p_ttm < 0):
-        p2 = 0
-        p2_lbl = f"Loss/NegEPS ({p_ttm:+.0f}% TTM): 0/25" if p_ttm is not None else "Loss/NegEPS: 0/25"
-    elif (p_ttm is not None and p_ttm >= 15.0) or (p_5y is not None and p_5y >= 12.0):
-        p2 = 25
-        best_p = p_ttm if p_ttm is not None else p_5y
-        p2_lbl = f"Profit {best_p:+.0f}%: 25/25"
-    elif p_ttm is not None or p_5y is not None or pe is not None:
-        p2 = 15
-        p2_lbl = f"Profit {p_ttm:+.0f}%: 15/25" if p_ttm is not None else "Positive EPS: 15/25"
+    pe_raw = _num_val(f.get("pe"))
+    pe = pe_raw if (pe_raw is not None and pe_raw > 0) else None
+    if pe_raw is not None and pe_raw <= 0:
+        eps_neg = True
+    if eps_neg or p_ttm is not None or p_5y is not None or pe is not None:
+        avail += 25
+        q_avail += 25
+        if eps_neg or (p_ttm is not None and p_ttm < 0):
+            p2 = 0
+            p2_lbl = f"Loss/NegEPS ({p_ttm:+.0f}% TTM): 0/25" if p_ttm is not None else "Loss/NegEPS: 0/25"
+        elif (p_ttm is not None and p_ttm >= 15.0) or (p_5y is not None and p_5y >= 12.0):
+            p2 = 25
+            best_p = p_ttm if p_ttm is not None else p_5y
+            p2_lbl = f"Profit {best_p:+.0f}%: 25/25"
+        else:
+            p2 = 15
+            p2_lbl = f"Profit {p_ttm:+.0f}%: 15/25" if p_ttm is not None else "Positive EPS: 15/25"
+        earned += p2
+        q_earned += p2
+        pillars.append(p2_lbl)
     else:
-        p2 = 6
-        p2_lbl = "Profit N/A: 6/25"
+        pillars.append("Profit: N/A (excluded)")
 
-    # Pillar 3: Revenue & Free Cash Flow (0-20)
+    # Pillar 3: Revenue Growth (0-10) & Cash Flow Quality (0-10)
     s_ttm = _num_val(f.get("sales_ttm"))
     s_5y = _num_val(f.get("sales_5y"))
     s_best = s_ttm if s_ttm is not None else s_5y
+    p3_parts: list[str] = []
+    p3_got = 0
+    p3_max = 0
     if s_best is not None:
         s_pts = 10 if s_best >= 12.0 else (6 if s_best >= 5.0 else 0)
-        s_txt = f"Sales {s_best:+.0f}%"
-    else:
-        s_pts = 4
-        s_txt = "Sales N/A"
-
+        p3_got += s_pts
+        p3_max += 10
+        p3_parts.append(f"Sales {s_best:+.0f}%")
     fcf = _num_val(f.get("fcf"))
     cfo_neg5 = int(f.get("cfo_neg5") or 0)
     if is_fin:
-        fcf_pts = 10 if (roe is not None and roe >= 10.0) else 5
-        fcf_txt = "Fin Sector"
+        if roe is not None:
+            f_pts = 10 if roe >= 10.0 else 5
+            p3_got += f_pts
+            p3_max += 10
+            p3_parts.append("Fin Sector")
     elif fcf is not None:
-        fcf_pts = 10 if fcf > 0 else (4 if cfo_neg5 < 2 else 0)
-        fcf_txt = f"FCF {fcf:+.0f}Cr"
+        f_pts = 10 if fcf > 0 else (4 if cfo_neg5 < 2 else 0)
+        p3_got += f_pts
+        p3_max += 10
+        p3_parts.append(f"FCF {fcf:+.0f}Cr")
+    if p3_max > 0:
+        earned += p3_got
+        avail += p3_max
+        q_earned += p3_got
+        q_avail += p3_max
+        pillars.append(f"{' & '.join(p3_parts)}: {p3_got}/{p3_max}")
     else:
-        fcf_pts = 3
-        fcf_txt = "FCF N/A"
-    p3 = s_pts + fcf_pts
-    p3_lbl = f"{s_txt} & {fcf_txt}: {p3}/20"
+        pillars.append("Sales & FCF: N/A (excluded)")
 
-    # Pillar 4: Institutional Flow & 200-DMA Trend (0-15)
+    # Pillar 4: Institutional Flows (0-8) & 200-DMA Trend (0-7)
     fii_q = _num_val(f.get("fii_qoq_pp"))
     dii_q = _num_val(f.get("dii_qoq_pp"))
     inst_q = (fii_q or 0.0) + (dii_q or 0.0) if (fii_q is not None or dii_q is not None) else None
-    if inst_q is not None:
-        flow_pts = 8 if inst_q >= 0.2 else (4 if inst_q > -0.5 else 0)
-        flow_txt = f"Inst {inst_q:+.2f}pp"
-    else:
-        flow_pts = 4
-        flow_txt = "Inst N/A"
-
     dma = _num_val(f.get("pct_vs_200dma"))
+    p4_parts: list[str] = []
+    p4_got = 0
+    p4_max = 0
+    if inst_q is not None:
+        f_pts = 8 if inst_q >= 0.2 else (4 if inst_q > -0.5 else 0)
+        p4_got += f_pts
+        p4_max += 8
+        p4_parts.append(f"Inst {inst_q:+.2f}pp")
     if dma is not None:
-        dma_pts = 7 if dma >= 0.0 else (3 if dma >= -10.0 else 0)
-        dma_txt = f"200DMA {dma:+.1f}%"
+        d_pts = 7 if dma >= 0.0 else (3 if dma >= -10.0 else 0)
+        p4_got += d_pts
+        p4_max += 7
+        p4_parts.append(f"200DMA {dma:+.1f}%")
+    if p4_max > 0:
+        earned += p4_got
+        avail += p4_max
+        pillars.append(f"{', '.join(p4_parts)}: {p4_got}/{p4_max}")
     else:
-        dma_pts = 3
-        dma_txt = "200DMA N/A"
-    p4 = flow_pts + dma_pts
-    p4_lbl = f"{flow_txt}, {dma_txt}: {p4}/15"
+        pillars.append("Flows & 200DMA: N/A (excluded)")
 
-    # Pillar 5: Valuation & AI Qualitative Audit (0-15 + up to -10 penalty)
+    # Pillar 5: Sector-Aware Valuation (P/B for Financials, P/E for Non-Financials)
     sec_pe = _num_val(f.get("sector_pe"))
     dd = _num_val(f.get("pct_from_52w_high"))
-    peak_rich = pe is not None and pe > 65.0 and (dd is None or dd > -10.0)
-    if peak_rich:
+    pb = _num_val(f.get("pb"))
+    if pb is None:
+        lp = _num_val(f.get("last_price"))
+        bv = _num_val(f.get("book_value"))
+        if lp is not None and bv is not None and bv > 0:
+            pb = round(lp / bv, 2)
+    peak_rich = (pe is not None and pe > 65.0 and (dd is None or dd > -10.0)) and not is_fin
+
+    val_max = 0
+    val_pts = 0
+    if is_fin and pb is not None:
+        val_max = 15
+        if pb <= 1.8:
+            val_pts = 15
+            valuation_label = f"Attractive P/B {pb:.2f}x"
+        elif pb <= 3.0:
+            val_pts = 11
+            valuation_label = f"Fair P/B {pb:.2f}x"
+        elif pb <= 4.5:
+            val_pts = 6
+            valuation_label = f"Elevated P/B {pb:.2f}x"
+        else:
+            val_pts = 2
+            valuation_label = f"Rich P/B {pb:.2f}x"
+    elif peak_rich:
+        val_max = 15
         val_pts = 2
-        val_txt = f"Peak P/E {pe:.1f}"
+        valuation_label = f"Peak P/E {pe:.1f} (Trim)"
     elif pe is not None and sec_pe is not None and pe <= sec_pe * 1.25:
+        val_max = 15
         val_pts = 15
-        val_txt = f"P/E {pe:.1f}<=Sec"
+        valuation_label = f"Fair P/E {pe:.1f}<=Sec {sec_pe:.1f}"
     elif pe is not None:
+        val_max = 15
         val_pts = 10
-        val_txt = f"P/E {pe:.1f}"
+        valuation_label = f"P/E {pe:.1f}"
+    elif eps_neg:
+        valuation_label = "NegEPS (Loss-making)"
     else:
-        val_pts = 7
-        val_txt = "P/E N/A"
+        valuation_label = "Valuation N/A"
+
+    if val_max > 0:
+        earned += val_pts
+        avail += val_max
+        pillars.append(f"{valuation_label}: {val_pts}/{val_max}")
+    else:
+        pillars.append(f"{valuation_label} (excluded)")
+
+    coverage_pct = int(round(avail))  # total possible weights sum to 100
+    quality_score = int(round(q_earned / q_avail * 100)) if q_avail > 0 else None
 
     ai_cls = (ai_gist or {}).get("classification", "").upper()
     ai_call = (ai_gist or {}).get("call", "")
     ai_perm_det = "PERMANENT DETERIORATION" in ai_cls or "PERMANENT DETERIORATION" in ans_upper
+    ai_temp_cycle = "TEMPORARY" in ai_cls
     ai_gov_flag = any(k in ans_upper for k in ("RESIGNATION", "SEBI", "FRAUD", "DEFAULT", "CLARIFICATION SOUGHT"))
+
+    base_score = int(round(earned / avail * 100)) if avail > 0 else 0
     ai_penalty = 0
     if ai_call == "SELL":
         ai_penalty -= 8
     if ai_perm_det:
         ai_penalty -= 5
-    if ai_gov_flag and p1 + p2 < 35:
+    if ai_gov_flag and (quality_score is None or quality_score < 60):
         ai_penalty -= 4
+    total_score = max(0, min(100, base_score + ai_penalty)) if avail > 0 else 0
+    if ai_penalty < 0 and avail > 0:
+        pillars.append(f"AI Risk Adj: {ai_penalty}")
 
-    p5 = max(0, val_pts + ai_penalty)
-    p5_lbl = f"{val_txt}" + (f" (AI {ai_penalty})" if ai_penalty < 0 else "") + f": {p5}/15"
-
-    total_score = max(0, min(100, p1 + p2 + p3 + p4 + p5))
+    # Axis 2: Trajectory Classification
+    if coverage_pct < 55:
+        trajectory = "INSUFFICIENT DATA"
+    elif ai_perm_det or (eps_neg and (p1_pct is None or p1_pct < 40)) or (
+        s_best is not None and s_best < 0 and p_ttm is not None and p_ttm < 0
+    ):
+        trajectory = "STRUCTURAL DETERIORATION"
+    elif ai_temp_cycle or (dma is not None and dma < 0 and (quality_score or 0) >= 55):
+        trajectory = "CYCLICAL WEAKNESS"
+    else:
+        trajectory = "IMPROVING / STABLE"
 
     val_rs = float(h.get("val") or 0.0)
     pnl_rs = float(h.get("pnl") or 0.0)
     qty = int(round(float(h.get("qty") or 0)))
 
-    if not f and not ai_gist:
-        final_call = "SELL / VERIFY" if h.get("action_kind") == "SELL" else "HOLD / VERIFY"
-        action_kind = str(h.get("action_kind") or "HOLD")
+    # Hard Gate: Missing/low data coverage (<55%) never turns into an automatic SELL
+    if coverage_pct < 55:
+        final_call = "VERIFY / INSUFFICIENT DATA"
+        action_kind = "VERIFY"
     elif peak_rich and total_score >= 45 and val_rs >= 25000 and pnl_rs > 15000:
         final_call = "PART-TRIM 25%"
         action_kind = "TRIM"
     elif total_score < 40:
-        final_call = "EXECUTE SELL"
-        action_kind = "SELL"
-    elif total_score < 55 or (eps_neg and p1 < 20):
-        final_call = "TRIM 50% / VERIFY"
-        action_kind = "TRIM"
+        if val_rs >= 25000 and ai_call == "HOLD" and ai_temp_cycle:
+            final_call = "REVIEW CONFLICT"
+            action_kind = "TRIM"
+        else:
+            final_call = "EXECUTE SELL"
+            action_kind = "SELL"
+    elif total_score < 55 or (eps_neg and (quality_score is None or quality_score < 60)):
+        if val_rs >= 25000 and ai_call == "HOLD" and ai_temp_cycle:
+            final_call = "REVIEW CONFLICT"
+            action_kind = "TRIM"
+        else:
+            final_call = "TRIM 50% / VERIFY"
+            action_kind = "TRIM"
     else:
         final_call = "HOLD"
         action_kind = "HOLD"
 
-    # Compute exact suggested share count for actionable evaluation in Tab 4
     rec_qty = 0
     if action_kind == "SELL" and qty > 0:
         rec_qty = qty
@@ -406,45 +502,119 @@ def evaluate_pre_exit_quantitatively(
         pct = 0.25 if "25%" in final_call else 0.50
         rec_qty = max(1, (qty * int(pct * 100) + 99) // 100)
 
-    # Diagnose AI vs Quant agreement/contradiction
-    if not ai_gist:
-        consistency = "AI not run yet — Quantitative IPS score only."
+    if coverage_pct < 55:
+        consistency = (
+            f"Data coverage is {coverage_pct}% (<55% gate) — missing financials excluded, never scored 0. "
+            f"Verify filings manually before trading."
+        )
+        consistency_kind = "INSUFFICIENT_DATA"
+    elif not ai_gist:
+        consistency = f"AI pending — Quantitative IPS score {total_score}/100 (Coverage {coverage_pct}%)."
         consistency_kind = "PENDING"
+    elif final_call == "REVIEW CONFLICT":
+        consistency = (
+            f"Core Conflict Gate (>= Rs. 25k): Quant {total_score}/100 weak vs AI 'Temporary Cycle HOLD'. "
+            f"Human review required before selling."
+        )
+        consistency_kind = "CORE_CONFLICT"
     elif ai_perm_det and ai_call == "HOLD" and action_kind in ("SELL", "TRIM"):
         consistency = (
             f"AI Contradiction Resolved: AI wrote 'Permanent Deterioration' then hedged 'HOLD'; "
-            f"Quant Score {total_score}/100 confirms {final_call}."
+            f"Quant {total_score}/100 (Coverage {coverage_pct}%) confirms {final_call}."
         )
         consistency_kind = "HEDGED_RESOLVED"
     elif ai_call == "HOLD" and action_kind in ("SELL", "TRIM"):
         consistency = (
-            f"Quant Overrides AI Hedge: Score {total_score}/100 fails IPS quality gates → {final_call}."
+            f"Quant Overrides AI Hedge: Score {total_score}/100 (Quality {quality_score if quality_score is not None else 'N/A'}/100) → {final_call}."
         )
         consistency_kind = "QUANT_OVERRIDE"
     elif ai_perm_det and action_kind == "HOLD":
         consistency = (
-            f"Quant Overrides Conservative AI: Strong core metrics ({total_score}/100) → HOLD core."
+            f"Quant Overrides Conservative AI: Strong Quality {quality_score if quality_score is not None else 'N/A'}/100 ({total_score}/100) → HOLD core."
         )
         consistency_kind = "QUANT_OVERRIDE_HOLD"
     elif (ai_call == "SELL" and action_kind == "SELL") or (ai_call == action_kind):
-        consistency = f"AI & Quant Aligned ({total_score}/100) → {final_call}."
+        consistency = f"AI & Quant Aligned ({total_score}/100 · Coverage {coverage_pct}%) → {final_call}."
         consistency_kind = "ALIGNED"
     else:
-        consistency = f"Combined Evaluation ({total_score}/100) → {final_call}."
+        consistency = f"Combined Evaluation ({total_score}/100 · Coverage {coverage_pct}%) → {final_call}."
         consistency_kind = "ALIGNED"
 
     return {
         "symbol": str(symbol).upper(),
         "score": total_score,
+        "coverage_pct": coverage_pct,
+        "quality_score": quality_score,
+        "trajectory": trajectory,
+        "valuation_label": valuation_label,
         "final_call": final_call,
         "action_kind": action_kind,
         "rec_qty": rec_qty,
         "consistency": consistency,
         "consistency_kind": consistency_kind,
-        "pillars": [p1_lbl, p2_lbl, p3_lbl, p4_lbl, p5_lbl],
+        "pillars": pillars,
         "ai_call": ai_call or None,
         "ai_cls": (ai_gist or {}).get("classification") or None,
     }
+
+
+def load_decision_history(history_path: str = DEFAULT_DECISION_HISTORY_PATH) -> list[dict]:
+    if not history_path or not os.path.exists(history_path):
+        return []
+    try:
+        with open(history_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def latest_decisions_by_symbol(history: list[dict]) -> dict[str, dict]:
+    latest: dict[str, dict] = {}
+    for entry in history or []:
+        sym = str(entry.get("symbol") or "").strip().upper()
+        if sym:
+            latest[sym] = entry
+    return latest
+
+
+def record_decision_action(
+    history_path: str,
+    symbol: str,
+    decision: str,
+    call: str = "",
+    score: int | None = None,
+    coverage_pct: int | None = None,
+    price: float = 0.0,
+    qty: int = 0,
+    tax_bucket: str = "",
+    note: str = "",
+) -> dict:
+    """Append an explicit human approval / execution / deferral record to local decision history."""
+    sym = str(symbol or "").strip().upper()
+    dec = str(decision or "").strip().upper()
+    if not sym:
+        raise ValueError("Missing symbol.")
+    if dec not in ("APPROVED", "EXECUTED", "DEFERRED"):
+        raise ValueError("Decision must be APPROVED, EXECUTED, or DEFERRED.")
+    entry = {
+        "symbol": sym,
+        "decision": dec,
+        "call": str(call or ""),
+        "score": score,
+        "coverage_pct": coverage_pct,
+        "price": round(float(price or 0.0), 2),
+        "qty": int(qty or 0),
+        "tax_bucket": str(tax_bucket or ""),
+        "note": str(note or "").strip(),
+        "as_of": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    hist = load_decision_history(history_path)
+    hist.append(entry)
+    os.makedirs(os.path.dirname(history_path) or ".", exist_ok=True)
+    with open(history_path, "w", encoding="utf-8") as f:
+        json.dump(hist, f, indent=2)
+    return entry
 
 
 def load_verification_cache(cache_path: str = DEFAULT_CACHE_PATH) -> dict[str, dict]:
@@ -545,11 +715,11 @@ def run_ollama_pre_exit_verify(
                 "before answering. Read numbers strictly from `quarters_by_period` (each dict pairs exact quarter with exact metric). "
                 "Never invent or guess a number not returned by the tools. Reply concisely in 5 short bullets: "
                 "(1) Classification: TEMPORARY CYCLE vs. PERMANENT DETERIORATION vs. PEAK VALUATION TRIM, "
-                "(2) Exact Quarterly Trend (latest 3-4 quarters Sales, YoY%, OPM%, Net Profit from `quarters_by_period`), "
-                "(3) Latest Governance / Filings Signal (from NSE announcements), "
-                "(4) Exact 2 quarterly KPIs to verify before placing any sell order, "
-                "(5) Final Decision: pick ONE consistent action — EXECUTE SELL if Classification is PERMANENT DETERIORATION (do NOT say HOLD & MONITOR when deteriorating), "
-                "PART-TRIM if PEAK VALUATION TRIM, or HOLD & MONITOR only if TEMPORARY CYCLE with ROCE >= 15%."
+                "(2) Exact Quarterly Trend (cite exact reporting periods & latest announcement dates from tool output), "
+                "(3) Disconfirming / Bull-vs-Bear Evidence & Governance Signal (list any counter-evidence and NSE filing dates), "
+                "(4) What Would Invalidate This Call + 2 exact quarterly KPIs to verify before placing any sell order, "
+                "(5) Final Decision: pick ONE consistent action — EXECUTE SELL if Classification is PERMANENT DETERIORATION (never say HOLD & MONITOR when deteriorating), "
+                "PART-TRIM if PEAK VALUATION TRIM, or HOLD & MONITOR only if TEMPORARY CYCLE with strong ROCE/ROE."
             ),
         },
         {

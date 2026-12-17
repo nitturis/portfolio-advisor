@@ -261,10 +261,16 @@ def parse_screener_html(html: str) -> dict:
     prof = rng.get("Compounded Profit Growth", {})
     roes = rng.get("Return on Equity", {})
 
+    bv = _extract_num(rmap.get("Book Value"))
+    cp = _extract_num(rmap.get("Current Price"))
+    pb = round(cp / bv, 2) if (cp is not None and bv is not None and bv > 0) else None
+
     return {
         "roce": _extract_num(rmap.get("ROCE")),
         "roe": _extract_num(rmap.get("ROE")),
         "scr_pe": _extract_num(rmap.get("Stock P/E")),
+        "book_value": bv,
+        "pb": pb,
         "sales_10y": sales.get("10 Years:"),
         "sales_5y": sales.get("5 Years:"),
         "sales_3y": sales.get("3 Years:"),
@@ -507,6 +513,14 @@ def assess_stock_signal(fund: dict | None, is_loss: bool, is_micro: bool) -> dic
     sector_pe = _to_float(fund.get("sector_pe"))
     eps_neg = bool(fund.get("eps_negative"))
 
+    pb = _to_float(fund.get("pb"))
+    if pb is None:
+        lp = _to_float(fund.get("last_price"))
+        bv = _to_float(fund.get("book_value"))
+        if lp is not None and bv is not None and bv > 0:
+            pb = round(lp / bv, 2)
+    is_fin = _is_financial_sector(fund.get("industry"))
+
     if eps_neg:
         score -= 2
         tags.append("NegEPS")
@@ -519,6 +533,14 @@ def assess_stock_signal(fund: dict | None, is_loss: bool, is_micro: bool) -> dic
             tags.append(f"P/E {pe:.1f}<=Sec {sector_pe:.1f}")
         else:
             tags.append(f"P/E {pe:.1f}")
+
+    if is_fin and pb is not None:
+        tags.append(f"P/B {pb:.2f}x")
+        if pe is None and not eps_neg:
+            if pb <= 1.8:
+                score += 1
+            elif pb > 4.5:
+                score -= 1
 
     fii = _to_float(fund.get("fii_pct"))
     dii = _to_float(fund.get("dii_pct"))

@@ -142,6 +142,8 @@ class FundamentalsTests(unittest.TestCase):
     def test_parse_screener_html_and_bank_exemption(self):
         sample_html = """
         <ul>
+          <li><span class="name">Current Price</span><span class="number">1,200</span></li>
+          <li><span class="name">Book Value</span><span class="number">400</span></li>
           <li><span class="name">ROCE</span><span class="number">33.2</span></li>
           <li><span class="name">ROE</span><span class="number">23.6</span></li>
           <li><span class="name">Stock P/E</span><span class="number">35.4</span></li>
@@ -160,20 +162,23 @@ class FundamentalsTests(unittest.TestCase):
         """
         scr = parse_screener_html(sample_html)
         self.assertAlmostEqual(scr["roce"], 33.2)
+        self.assertAlmostEqual(scr["book_value"], 400.0)
+        self.assertAlmostEqual(scr["pb"], 3.0)
         self.assertAlmostEqual(scr["sales_5y"], 27.0)
         self.assertAlmostEqual(scr["profit_5y"], 24.0)
         self.assertAlmostEqual(scr["de"], 0.02)
         self.assertAlmostEqual(scr["fcf"], 2340.0)
         self.assertEqual(scr["cfo_neg5"], 0)
 
-        # Banks exempt from ROCE < 15% penalty when ROE & Profit growth are healthy
+        # Banks exempt from ROCE < 15% penalty when ROE & Profit growth are healthy, and show P/B
         bank_sig = assess_stock_signal(
-            {"pe": 16.9, "sector_pe": 16.6, "roce": 7.0, "roe": 13.6, "profit_5y": 19.0, "industry": "Private Sector Bank"},
+            {"pe": 16.9, "sector_pe": 16.6, "pb": 1.65, "roce": 7.0, "roe": 13.6, "profit_5y": 19.0, "industry": "Private Sector Bank"},
             is_loss=False,
             is_micro=False,
         )
         self.assertEqual(bank_sig["verdict"], "STRONG")
         self.assertIn("ROE 13.6%", bank_sig["summary"])
+        self.assertIn("P/B 1.65x", bank_sig["summary"])
 
     def test_refresh_and_report_integration(self):
         holdings = pd.DataFrame([

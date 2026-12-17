@@ -171,6 +171,49 @@ class AiVerifierTests(unittest.TestCase):
         self.assertEqual(trim_res["final_call"], "PART-TRIM 25%")
         self.assertEqual(trim_res["rec_qty"], 17)
 
+        # Case 4: Missing data (<55% coverage) NEVER emits EXECUTE SELL
+        low_cov = evaluate_pre_exit_quantitatively(
+            "NODATA",
+            {"pct_from_52w_high": -30.0},
+            {"answer": "- **Classification**: PERMANENT DETERIORATION\n- **Final Decision**: HOLD & MONITOR"},
+            {"qty": 100, "val": 10000, "pnl": -1000},
+        )
+        self.assertEqual(low_cov["final_call"], "VERIFY / INSUFFICIENT DATA")
+        self.assertEqual(low_cov["action_kind"], "VERIFY")
+        self.assertLess(low_cov["coverage_pct"], 55)
+
+        # Case 5: Core position (>=25k) where Quant weak vs AI Temporary Cycle -> REVIEW CONFLICT
+        conflict = evaluate_pre_exit_quantitatively(
+            "CYCLECORE",
+            {
+                "roce": 8.0,
+                "profit_ttm": -10.0,
+                "sales_ttm": 6.0,
+                "fcf": -50.0,
+                "cfo_neg5": 2,
+                "pe": 85.0,
+                "sector_pe": 40.0,
+                "fii_qoq_pp": -0.6,
+                "pct_vs_200dma": -12.0,
+            },
+            {"answer": "- **Classification**: TEMPORARY CYCLE\n- **Final Decision**: HOLD & MONITOR"},
+            {"qty": 20, "val": 40000, "pnl": -2000},
+        )
+        self.assertEqual(conflict["final_call"], "REVIEW CONFLICT")
+        self.assertEqual(conflict["consistency_kind"], "CORE_CONFLICT")
+
+        # Case 6: Decision History persistence
+        from src.analytics.ai_verifier import load_decision_history, record_decision_action
+        with tempfile.TemporaryDirectory() as tmp:
+            hist_path = os.path.join(tmp, "decision_history.json")
+            entry = record_decision_action(
+                hist_path, "WEAKCO", "APPROVED", call="EXECUTE SELL", score=12, coverage_pct=100, price=150.0, qty=100
+            )
+            self.assertEqual(entry["decision"], "APPROVED")
+            loaded = load_decision_history(hist_path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["symbol"], "WEAKCO")
+
 
 if __name__ == "__main__":
     unittest.main()

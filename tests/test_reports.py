@@ -363,8 +363,8 @@ class SplitReportsTests(unittest.TestCase):
         fundamentals = {
             "SAFEHOLD": {"pe": 20, "sector_pe": 25, "fii_pct": 20, "dii_pct": 20, "fii_qoq_pp": 0.5, "delivery_pct": 55, "promoter_pct": 60, "pct_vs_200dma": 5.0},
             "RISK_HOLD": {"pe": 20, "sector_pe": 25, "fii_pct": 16, "dii_pct": 4, "fii_qoq_pp": -0.2, "pct_vs_200dma": -8.0},
-            "TRIMMED": {"pe": 20, "sector_pe": 25, "pct_vs_200dma": -5.0},
-            "WEAKSELL": {"eps_negative": True, "pct_from_52w_high": -45.0},
+            "TRIMMED": {"roce": 11.0, "pe": 40, "sector_pe": 25, "sales_ttm": 6.0, "fcf": 0.0, "fii_qoq_pp": -0.1, "pct_vs_200dma": -5.0},
+            "WEAKSELL": {"roce": 3.0, "eps_negative": True, "sales_ttm": -8.0, "fcf": -50.0, "cfo_neg5": 3, "fii_qoq_pp": -0.8, "pct_from_52w_high": -45.0},
             "MICROHOLD": {"pe": 18, "sector_pe": 25, "fii_pct": 25, "dii_pct": 10, "pct_vs_200dma": 3.0},
             "MICROWK": {"eps_negative": True},
             "COREHOLD": {"pe": 22, "sector_pe": 25, "fii_pct": 30, "dii_pct": 15, "pct_vs_200dma": 4.0},

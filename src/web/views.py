@@ -77,9 +77,11 @@ def _render_ai_gist_chip(ai_v: dict | None, symbol: str) -> str:
     q_score = ai_v.get("quant_score")
     q_kind = str(ai_v.get("quant_action_kind") or call).upper()
     c_kind = str(ai_v.get("consistency_kind") or "")
+    cov = ai_v.get("coverage_pct")
     cls_map = {
         "SELL": "badge-sell",
         "TRIM": "badge-trim",
+        "VERIFY": "badge-neutral",
         "HOLD": "badge-hold",
     }
     badge_cls = cls_map.get(q_kind, cls_map.get(call, "badge-neutral"))
@@ -87,11 +89,14 @@ def _render_ai_gist_chip(ai_v: dict | None, symbol: str) -> str:
     if len(summary_txt) > 95:
         summary_txt = summary_txt[:92].rstrip() + "..."
     stale_tag = ' <span class="badge badge-trim">Stale &gt;7d</span>' if ai_v.get("is_stale") else ""
+    cov_tag = f" · Cov {cov}%" if cov is not None else ""
 
-    if q_call and q_score is not None and c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD"):
-        label = f"Quant: {q_call} ({q_score}/100) · AI: {call} ↗"
+    if q_call and q_score is not None and c_kind in (
+        "HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD", "CORE_CONFLICT", "INSUFFICIENT_DATA"
+    ):
+        label = f"Quant: {q_call} ({q_score}/100{cov_tag}) · AI: {call} ↗"
     elif q_score is not None:
-        label = f"AI: {call} · Quant {q_score}/100 ↗"
+        label = f"AI: {call} · Quant {q_score}/100{cov_tag} ↗"
     else:
         label = f"AI: {call} ↗"
 
@@ -1078,7 +1083,7 @@ def render_overview_page(data: dict) -> str:
     st_bundle = data.get("stocks") or {}
     pre_exit_items = st_bundle.get("pre_exit_prompts") or []
     fc_sell = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") == "SELL")
-    fc_trim = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") == "TRIM")
+    fc_trim = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") in ("TRIM", "VERIFY"))
     fc_hold = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") == "HOLD")
     full_exit_tile_num = fc_sell if pre_exit_items else (h.get('weak_exits', 0) + h.get('gain_prunes', 0))
     trim_tile_num = fc_trim if pre_exit_items else h.get('part_trims', 0)
@@ -1664,11 +1669,14 @@ def render_ai_audit_page(data: dict) -> str:
 
     verif_map = st.get("verifications") or {}
     pre_exit_list = st.get("pre_exit_prompts", [])
+    latest_decisions = st.get("latest_decisions") or {}
+    dec_hist = st.get("decision_history") or []
     fresh_cnt = 0
     stale_cnt = 0
     pending_cnt = 0
     sell_cnt = 0
     trim_cnt = 0
+    verify_cnt = 0
     hold_cnt = 0
     hedged_cnt = 0
     rows_html: list[str] = []
@@ -1678,6 +1686,10 @@ def render_ai_audit_page(data: dict) -> str:
         v = verif_map.get(sym)
         qe = p.get("quant_eval") or {}
         q_score = qe.get("score")
+        cov_pct = qe.get("coverage_pct")
+        qual_score = qe.get("quality_score")
+        traj = str(qe.get("trajectory") or "N/A")
+        val_lbl = str(qe.get("valuation_label") or "Valuation N/A")
         q_call = str(qe.get("final_call") or p["act"])
         q_kind = str(qe.get("action_kind") or "HOLD").upper()
         c_kind = str(qe.get("consistency_kind") or "PENDING")
@@ -1688,9 +1700,11 @@ def render_ai_audit_page(data: dict) -> str:
             sell_cnt += 1
         elif q_kind == "TRIM":
             trim_cnt += 1
+        elif q_kind == "VERIFY":
+            verify_cnt += 1
         else:
             hold_cnt += 1
-        if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD"):
+        if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD", "CORE_CONFLICT"):
             hedged_cnt += 1
 
         if v and v.get("answer"):
@@ -1734,9 +1748,14 @@ def render_ai_audit_page(data: dict) -> str:
                 f'</div>'
             )
 
-        # Quantitative Scorecard Box
+        # Quantitative 3-Axis Scorecard Box
         score_str = f"{q_score}/100" if q_score is not None else "N/A"
-        if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE"):
+        cov_str = f"Coverage {cov_pct}%" if cov_pct is not None else "Coverage N/A"
+        if c_kind == "INSUFFICIENT_DATA":
+            c_badge = '<span class="badge badge-neutral">Insufficient Data (&lt;55% Coverage)</span>'
+        elif c_kind == "CORE_CONFLICT":
+            c_badge = '<span class="badge badge-trim">Core Conflict Gate → Review</span>'
+        elif c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE"):
             c_badge = '<span class="badge badge-sell">AI Hedged → Quant SELL</span>'
         elif c_kind == "QUANT_OVERRIDE_HOLD":
             c_badge = '<span class="badge badge-invest">Quant Overrides AI → HOLD</span>'
@@ -1745,6 +1764,15 @@ def render_ai_audit_page(data: dict) -> str:
         else:
             c_badge = '<span class="badge badge-neutral">Quant Only (AI Pending)</span>'
 
+        qual_str = f"{qual_score}/100" if qual_score is not None else "N/A"
+        axes_bar = (
+            f'<div class="sig-pills" style="margin-top:6px">'
+            f'<span class="sig-pill sig-pill-good" style="cursor:default"><strong>Quality:</strong> {_e(qual_str)}</span>'
+            f'<span class="sig-pill" style="cursor:default"><strong>Trajectory:</strong> {_e(traj)}</span>'
+            f'<span class="sig-pill" style="cursor:default"><strong>Valuation:</strong> {_e(val_lbl)}</span>'
+            f'<span class="sig-pill" style="cursor:default">{_e(cov_str)}</span>'
+            f'</div>'
+        )
         pillar_chips = "".join(
             f'<span class="sig-pill" style="cursor:default">{_e(pl)}</span>'
             for pl in (qe.get("pillars") or [])
@@ -1754,12 +1782,13 @@ def render_ai_audit_page(data: dict) -> str:
             f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">'
             f'<div>{_badge_for_action(q_kind, f"{q_call} ({score_str})")} {c_badge}</div>'
             f'</div>'
+            f'{axes_bar}'
             f'<div style="font-size:12px;color:var(--text);margin-top:6px">{_e(qe.get("consistency", ""))}</div>'
             f'<div class="sig-pills" style="margin-top:6px">{pillar_chips}</div>'
             f'</div>'
         )
 
-        # Evaluated Trade Action & Broker Execution controls
+        # Evaluated Trade Action & Broker Execution + Human Decision Approval Log
         brk = str(hold_info.get("broker") or "ICICI Direct")
         b_short = str(hold_info.get("b_short") or brk)
         qty_held = int(hold_info.get("qty") or 0)
@@ -1786,18 +1815,37 @@ def render_ai_audit_page(data: dict) -> str:
             exec_btns = _broker_action_buttons(
                 brk, sym, "SELL", rec_qty, ltp, label=short_lbl + f"{q_kind} {rec_qty}"
             )
+        elif q_kind == "VERIFY":
+            trade_badge = _badge_for_action("TRIM", f"VERIFY DATA ({qty_held} sh)")
+            exec_btns = ""
         else:
             trade_badge = _badge_for_action("HOLD", f"NO SELL — HOLD ({qty_held} sh)")
             exec_btns = ""
 
-        is_mismatch = "1" if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD") else "0"
+        latest_d = latest_decisions.get(sym)
+        dec_status_html = (
+            f'<div id="dec-status-{_e(sym)}" class="muted" style="margin-top:6px;font-size:11.5px">'
+            f'<span class="badge badge-hold">{_e(latest_d.get("decision"))}</span> '
+            f'{_e(latest_d.get("as_of"))}</div>'
+            if latest_d else f'<div id="dec-status-{_e(sym)}" class="muted" style="margin-top:6px;font-size:11.5px"></div>'
+        )
+        dec_qty = rec_qty if rec_qty > 0 else qty_held
+        dec_btns = (
+            f'<div class="action-btns" style="margin-top:6px">'
+            f'<button type="button" class="btn-xs btn-copy" onclick="recordDecision({_e(json.dumps(sym))}, \'APPROVED\', {_e(json.dumps(q_call))}, {q_score if q_score is not None else "null"}, {cov_pct if cov_pct is not None else "null"}, {ltp:.2f}, {dec_qty}, {_e(json.dumps(b_short))})">Approve</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="recordDecision({_e(json.dumps(sym))}, \'EXECUTED\', {_e(json.dumps(q_call))}, {q_score if q_score is not None else "null"}, {cov_pct if cov_pct is not None else "null"}, {ltp:.2f}, {dec_qty}, {_e(json.dumps(b_short))})">Executed</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="recordDecision({_e(json.dumps(sym))}, \'DEFERRED\', {_e(json.dumps(q_call))}, {q_score if q_score is not None else "null"}, {cov_pct if cov_pct is not None else "null"}, {ltp:.2f}, {dec_qty}, {_e(json.dumps(b_short))})">Defer</button>'
+            f'</div>'
+        )
+
+        is_mismatch = "1" if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD", "CORE_CONFLICT") else "0"
         rows_html.append(
             f'<tr class="ai-row" data-symbol="{_e(sym)}" data-fresh="{freshness_state}" '
             f'data-qkind="{_e(q_kind)}" data-mismatch="{is_mismatch}">'
             f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(p["act"])}</div></td>'
             f'<td class="sig">{_render_signal_pills(sym, p["act"], p["sig_sum"])}</td>'
             f'<td><div>{_e(p["prompt"])}</div>{quant_box}{v_html}</td>'
-            f'<td>{hold_meta}{trade_badge}{exec_btns}'
+            f'<td>{hold_meta}{trade_badge}{exec_btns}{dec_btns}{dec_status_html}'
             f'<div class="action-btns" style="margin-top:8px">'
             f'<button type="button" class="btn-xs btn-coin" onclick="runAiVerify(\'{_e(sym)}\', true, this)">{"Re-validate" if v else "Run AI Verify"}</button>'
             f'<button type="button" class="btn-xs btn-copy" onclick="copyText({json.dumps(p["prompt"])}, \'Copied 1.3.D prompt for {_e(sym)}\')">Copy Prompt</button>'
@@ -1834,9 +1882,14 @@ def render_ai_audit_page(data: dict) -> str:
         <div class="kpi-note">Score &lt; 40 or Permanent Deterioration</div>
       </button>
       <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('TRIM')">
-        <div class="tile-head"><span class="kpi-label">Quant: Trim / Verify</span><span class="tile-arrow">Filter</span></div>
+        <div class="tile-head"><span class="kpi-label">Quant: Trim / Review</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val">{trim_cnt}</div>
-        <div class="kpi-note">Rich P/E Peak Trim (25%) or Borderline</div>
+        <div class="kpi-note">Rich P/E Peak Trim, Borderline, or Core Conflict</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('VERIFY')">
+        <div class="tile-head"><span class="kpi-label">Verify / Low Cov (&lt;55%)</span><span class="tile-arrow">Filter</span></div>
+        <div class="kpi-val">{verify_cnt}</div>
+        <div class="kpi-note">Missing data blocked from false SELL</div>
       </button>
       <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('HOLD')">
         <div class="tile-head"><span class="kpi-label">Quant: Hold</span><span class="tile-arrow">Filter</span></div>
@@ -1866,7 +1919,8 @@ def render_ai_audit_page(data: dict) -> str:
       <div class="pill-group">
         <button type="button" class="filter-pill active" data-fkey="ALL" onclick="setAiFilter('ALL', this)">All ({len(pre_exit_list)})</button>
         <button type="button" class="filter-pill" data-fkey="SELL" onclick="setAiFilter('SELL', this)">Execute SELL ({sell_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="TRIM" onclick="setAiFilter('TRIM', this)">Trim / Verify ({trim_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="TRIM" onclick="setAiFilter('TRIM', this)">Trim / Conflict ({trim_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="VERIFY" onclick="setAiFilter('VERIFY', this)">Verify Data ({verify_cnt})</button>
         <button type="button" class="filter-pill" data-fkey="HOLD" onclick="setAiFilter('HOLD', this)">Hold ({hold_cnt})</button>
         <button type="button" class="filter-pill" data-fkey="MISMATCH" onclick="setAiFilter('MISMATCH', this)">Resolved AI Conflicts ({hedged_cnt})</button>
         <button type="button" class="filter-pill" data-fkey="FRESH" onclick="setAiFilter('FRESH', this)">Fresh &le; 7d ({fresh_cnt})</button>
@@ -1886,6 +1940,16 @@ def render_ai_audit_page(data: dict) -> str:
         </table>
       </div>
     </section>
+
+    <details class="card">
+      <summary style="cursor:pointer;font-weight:600">Decision History Log ({len(dec_hist)} recorded approval / execution / deferral events)</summary>
+      <div class="table-wrap" style="margin-top:12px">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Symbol</th><th>Decision</th><th>Call</th><th>Score / Cov</th><th class="num">Price</th><th class="num">Qty</th><th>Account</th></tr></thead>
+          <tbody>{"".join(f'<tr><td>{_e(d.get("as_of"))}</td><td><strong>{_e(d.get("symbol"))}</strong></td><td>{_badge_for_action("HOLD" if d.get("decision") == "APPROVED" else "SELL" if d.get("decision") == "EXECUTED" else "TRIM", d.get("decision"))}</td><td>{_e(d.get("call"))}</td><td>{_e(d.get("score"))} / {_e(d.get("coverage_pct"))}%</td><td class="num">{_inr(d.get("price", 0))}</td><td class="num">{_e(d.get("qty", 0))}</td><td>{_e(d.get("tax_bucket"))}</td></tr>' for d in reversed(dec_hist[-30:])) or '<tr><td colspan="8" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </details>
     """
 
     extra_js = r"""
@@ -1921,7 +1985,7 @@ def render_ai_audit_page(data: dict) -> str:
         const f = window.__aiFilter;
         let matchSt = false;
         if (f === 'ALL') matchSt = true;
-        else if (f === 'SELL' || f === 'TRIM' || f === 'HOLD') matchSt = (qkind === f);
+        else if (f === 'SELL' || f === 'TRIM' || f === 'VERIFY' || f === 'HOLD') matchSt = (qkind === f);
         else if (f === 'MISMATCH') matchSt = (mismatch === '1');
         else matchSt = (st === f);
         const matchQ = !q || sym.includes(q);
@@ -1981,6 +2045,34 @@ def render_ai_audit_page(data: dict) -> str:
         if (sym) await runAiVerify(sym, true, btn);
       }
       showToast('Batch verification finished.');
+    }
+
+    async function recordDecision(symbol, decision, call, score, coveragePct, price, qty, taxBucket) {
+      try {
+        const res = await fetch('/api/decision', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbol,
+            decision,
+            call,
+            score,
+            coverage_pct: coveragePct,
+            price,
+            qty,
+            tax_bucket: taxBucket,
+          }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Save failed');
+        const el = document.getElementById('dec-status-' + symbol);
+        if (el) {
+          el.innerHTML = `<span class="badge badge-hold">${_escHtml(out.entry.decision)}</span> ${_escHtml(out.entry.as_of)}`;
+        }
+        showToast('Logged ' + decision + ' for ' + symbol);
+      } catch (err) {
+        showToast('Decision log error: ' + err.message, 5000);
+      }
     }
     """
     return _render_shell("AI Exit Audit (1.3.D)", "ai", ref_date, body, extra_js=extra_js)

@@ -84,25 +84,32 @@ class WebDashboardTests(unittest.TestCase):
         with open(self.fund_cache, "w", encoding="utf-8") as f:
             json.dump(
                 {
-                    "BAJAJELEC": {
-                        "symbol": "BAJAJELEC",
-                        "pe": -1,
-                        "sector_pe": 35,
-                        "fii_dii_total_pct": 21.3,
-                        "fii_dii_qoq_pp": -0.9,
-                        "pct_from_52w_high": -46.0,
-                        "pct_vs_200dma": -20.2,
-                        "eps_negative": True,
-                    },
-                    "INFY": {
-                        "symbol": "INFY",
-                        "pe": 25.0,
-                        "sector_pe": 28.0,
-                        "fii_dii_total_pct": 52.0,
-                        "pct_from_52w_high": -8.0,
-                        "pct_vs_200dma": 5.0,
-                        "scr_roce_pct": 38.0,
-                        "scr_sales_cagr_5y": 12.0,
+                    "fetched_at": "2026-12-16",
+                    "symbols": {
+                        "BAJAJELEC": {
+                            "symbol": "BAJAJELEC",
+                            "pe": -1,
+                            "sector_pe": 35,
+                            "roce": 2.9,
+                            "sales_ttm": -5.0,
+                            "fcf": 534.0,
+                            "fii_qoq_pp": -0.9,
+                            "fii_dii_total_pct": 21.3,
+                            "fii_dii_qoq_pp": -0.9,
+                            "pct_from_52w_high": -46.0,
+                            "pct_vs_200dma": -20.2,
+                            "eps_negative": True,
+                        },
+                        "INFY": {
+                            "symbol": "INFY",
+                            "pe": 25.0,
+                            "sector_pe": 28.0,
+                            "fii_dii_total_pct": 52.0,
+                            "pct_from_52w_high": -8.0,
+                            "pct_vs_200dma": 5.0,
+                            "roce": 38.0,
+                            "sales_5y": 12.0,
+                        },
                     },
                 },
                 f,
@@ -117,6 +124,7 @@ class WebDashboardTests(unittest.TestCase):
             fundamentals_cache_path=self.fund_cache,
             mf_analytics_cache_path=os.path.join(self.tmp.name, "mf.json"),
             verifications_cache_path=os.path.join(self.tmp.name, "verif.json"),
+            decision_history_path=os.path.join(self.tmp.name, "decisions.json"),
             reports_dir=os.path.join(self.tmp.name, "reports"),
         )
         with open(self.cfg.verifications_cache_path, "w", encoding="utf-8") as f:
@@ -193,6 +201,35 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("AI &amp; Quant Aligned", page4)
         self.assertIn('data-fkey="SELL"', page4)
         self.assertIn("setAiFilterByKey", page4)
+        self.assertIn("Quality:", page4)
+        self.assertIn("Trajectory:", page4)
+        self.assertIn("Valuation:", page4)
+        self.assertIn("Coverage", page4)
+
+        dec_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/decision",
+            data=json.dumps({
+                "symbol": "BAJAJELEC",
+                "decision": "APPROVED",
+                "call": "EXECUTE SELL",
+                "score": 12,
+                "coverage_pct": 92,
+                "price": 264.2,
+                "qty": 92,
+                "tax_bucket": "Self (ICICI)",
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(dec_req) as resp:
+            self.assertEqual(resp.status, 200)
+            dec_out = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(dec_out["ok"])
+            self.assertEqual(dec_out["entry"]["decision"], "APPROVED")
+
+        _, page4_after = self._get("/ai-audit")
+        self.assertIn("Decision History Log (1 recorded", page4_after)
+        self.assertIn("APPROVED", page4_after)
 
         st_api, api_body = self._get("/api/portfolio")
         self.assertEqual(st_api, 200)
