@@ -1,5 +1,5 @@
 ================================================================================
-GENERIC MULTI-ASSET & GOAL-BASED WEALTH ENGINE (ANTIGRAVITY SPECIFICATION)
+GENERIC MULTI-ASSET & GOAL-BASED WEALTH ENGINE 
 ================================================================================
 
 1. SYSTEM PURPOSE
