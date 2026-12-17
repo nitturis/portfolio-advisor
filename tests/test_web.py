@@ -153,6 +153,11 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("1. Portfolio Overview, Inbox &amp; Goal Plan", page1)
         self.assertIn("1000000001_Eqportfolio.csv", page1)
         self.assertIn("65% Aggressive Hybrid + 35% Corporate Bond/Debt", page1)
+        self.assertIn("kpi-tile-featured", page1)
+        self.assertIn("window.location.href='/ai-audit'", page1)
+        self.assertIn("/ai-audit?filter=SELL", page1)
+        self.assertIn("/ai-audit?filter=TRIM", page1)
+        self.assertIn("/stocks#cross-account", page1)
 
         st2, page2 = self._get("/stocks")
         self.assertEqual(st2, 200)
@@ -186,6 +191,8 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("EXECUTE SELL (", page4)
         self.assertIn("ICICI SELL 92", page4)
         self.assertIn("AI &amp; Quant Aligned", page4)
+        self.assertIn('data-fkey="SELL"', page4)
+        self.assertIn("setAiFilterByKey", page4)
 
         st_api, api_body = self._get("/api/portfolio")
         self.assertEqual(st_api, 200)

@@ -266,7 +266,7 @@ body {
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
   gap: 14px;
   margin-bottom: 20px;
 }
@@ -277,9 +277,54 @@ body {
   padding: 15px 16px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
+.kpi-tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+.kpi-tile:hover, .kpi-tile:focus-visible {
+  transform: translateY(-2px);
+  border-color: #93c5fd;
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.10);
+  outline: none;
+}
+.kpi-tile-featured {
+  border-color: #93c5fd;
+  background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%);
+}
+.tile-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tile-arrow { font-size: 11px; font-weight: 700; color: var(--accent); background: #dbeafe; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+.tile-sublinks { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.tile-mini-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  text-decoration: none;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+}
+.tile-mini-pill:hover { border-color: var(--accent); color: var(--accent); }
+.tile-mini-sell { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+.tile-mini-trim { background: #fffbeb; color: #92400e; border-color: #fde68a; }
 .kpi-label { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .kpi-val { font-size: 22px; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .kpi-note { font-size: 12px; color: var(--muted); margin-top: 4px; }
+@media (max-width: 900px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .container { padding: 14px 12px 44px; }
+  .kpi-grid { grid-template-columns: 1fr; gap: 10px; }
+  .kpi-val { font-size: 19px; }
+}
 
 .grid-2 {
   display: grid;
@@ -1030,6 +1075,60 @@ def render_overview_page(data: dict) -> str:
         </section>
         """
 
+    st_bundle = data.get("stocks") or {}
+    pre_exit_items = st_bundle.get("pre_exit_prompts") or []
+    fc_sell = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") == "SELL")
+    fc_trim = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") == "TRIM")
+    fc_hold = sum(1 for p in pre_exit_items if (p.get("quant_eval") or {}).get("action_kind") == "HOLD")
+    full_exit_tile_num = fc_sell if pre_exit_items else (h.get('weak_exits', 0) + h.get('gain_prunes', 0))
+    trim_tile_num = fc_trim if pre_exit_items else h.get('part_trims', 0)
+
+    body_tiles_html = f"""
+    <section class="kpi-grid">
+      <a href="#net-worth-split" class="kpi-card kpi-tile">
+        <div>
+          <div class="tile-head"><span class="kpi-label">Investable Assets</span><span class="tile-arrow">Split ↘</span></div>
+          <div class="kpi-val">{_inr(s['investable_net_worth'])}</div>
+        </div>
+        <div class="kpi-note">Broker ({_inr(s['broker_val'])}) + Cash/FD ({_inr(s['cash_total'])})</div>
+      </a>
+      <a href="/settings" class="kpi-card kpi-tile">
+        <div>
+          <div class="tile-head"><span class="kpi-label">Total Net Worth</span><span class="tile-arrow">Setup ↗</span></div>
+          <div class="kpi-val">{_inr(s['total_net_worth'])}</div>
+        </div>
+        <div class="kpi-note">After Loans ({_inr(-s['total_debt'])})</div>
+      </a>
+      <a href="/mutual-funds" class="kpi-card kpi-tile">
+        <div>
+          <div class="tile-head"><span class="kpi-label">Effective Equity</span><span class="tile-arrow">MF Plan ↗</span></div>
+          <div class="kpi-val">{s['actual_eq_pct']:.1f}%</div>
+        </div>
+        <div class="kpi-note">Age-{int(s['age'])} Target: ~{s['target_eq_pct']:.0f}% ({_e(eq_note)})</div>
+      </a>
+      <a href="/stocks" class="kpi-card kpi-tile">
+        <div>
+          <div class="tile-head"><span class="kpi-label">Unrealized Broker P&amp;L</span><span class="tile-arrow">Stocks ↗</span></div>
+          <div class="kpi-val {'pos' if s['broker_pnl'] >= 0 else 'neg'}">{_inr(s['broker_pnl'], True)}</div>
+        </div>
+        <div class="kpi-note">Invested: {_inr(s['broker_inv'])}</div>
+      </a>
+      <div class="kpi-card kpi-tile kpi-tile-featured" role="link" tabindex="0"
+           onclick="window.location.href='/ai-audit'"
+           onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();window.location.href='/ai-audit';}}">
+        <div>
+          <div class="tile-head"><span class="kpi-label">Stocks Action Summary</span><span class="tile-arrow">Final Call ↗</span></div>
+          <div class="kpi-val">{full_exit_tile_num} Execute SELL</div>
+        </div>
+        <div class="tile-sublinks">
+          <a href="/ai-audit?filter=SELL" class="tile-mini-pill tile-mini-sell" onclick="event.stopPropagation()">{full_exit_tile_num} Execute SELL</a>
+          <a href="/ai-audit?filter=TRIM" class="tile-mini-pill tile-mini-trim" onclick="event.stopPropagation()">{trim_tile_num} Trim</a>
+          <a href="/ai-audit?filter=HOLD" class="tile-mini-pill" onclick="event.stopPropagation()">{fc_hold} Hold</a>
+          <a href="/stocks#cross-account" class="tile-mini-pill" onclick="event.stopPropagation()">{h.get('cross_count', 0)} Cross-Acct</a>
+        </div>
+      </div>
+    </section>"""
+
     body = f"""
     <div class="page-header">
       <div>
@@ -1071,33 +1170,7 @@ def render_overview_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">Investable Assets</div>
-        <div class="kpi-val">{_inr(s['investable_net_worth'])}</div>
-        <div class="kpi-note">Broker ({_inr(s['broker_val'])}) + Cash/FD ({_inr(s['cash_total'])})</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Total Net Worth</div>
-        <div class="kpi-val">{_inr(s['total_net_worth'])}</div>
-        <div class="kpi-note">After Loans ({_inr(-s['total_debt'])})</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Effective Equity</div>
-        <div class="kpi-val">{s['actual_eq_pct']:.1f}%</div>
-        <div class="kpi-note">Age-{int(s['age'])} Target: ~{s['target_eq_pct']:.0f}% ({_e(eq_note)})</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Unrealized Broker P&amp;L</div>
-        <div class="kpi-val {'pos' if s['broker_pnl'] >= 0 else 'neg'}">{_inr(s['broker_pnl'], True)}</div>
-        <div class="kpi-note">Invested: {_inr(s['broker_inv'])}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Stocks Action Summary</div>
-        <div class="kpi-val">{h.get('weak_exits', 0) + h.get('gain_prunes', 0)} Full Exits</div>
-        <div class="kpi-note">{h.get('cross_count', 0)} cross-acct · {h.get('part_trims', 0)} part-trims</div>
-      </div>
-    </section>
+    {body_tiles_html}
 
     <section class="card">
       <div class="card-header">
@@ -1109,7 +1182,7 @@ def render_overview_page(data: dict) -> str:
       <div class="alert-list">{alerts_html}</div>
     </section>
 
-    <div class="grid-2">
+    <div id="net-worth-split" class="grid-2">
       <section class="card">
         <div class="card-header"><h2 class="card-title">Net Worth &amp; PAN Tax-Bucket Split</h2></div>
         <div class="table-wrap">
@@ -1449,7 +1522,7 @@ def render_stocks_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="card">
+    <section id="cross-account" class="card">
       <div class="card-header">
         <div>
           <h2 class="card-title">D. Cross-Account Holdings ({len(st['cross_accounts'])} Stocks Across Multiple Accounts — Low Priority / Later Consolidation)</h2>
@@ -1755,49 +1828,50 @@ def render_ai_audit_page(data: dict) -> str:
     </div>
 
     <section class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">Quant: Execute SELL</div>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('SELL')">
+        <div class="tile-head"><span class="kpi-label">Quant: Execute SELL</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val neg">{sell_cnt}</div>
         <div class="kpi-note">Score &lt; 40 or Permanent Deterioration</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Quant: Trim / Verify</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('TRIM')">
+        <div class="tile-head"><span class="kpi-label">Quant: Trim / Verify</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val">{trim_cnt}</div>
         <div class="kpi-note">Rich P/E Peak Trim (25%) or Borderline</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Quant: Hold</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('HOLD')">
+        <div class="tile-head"><span class="kpi-label">Quant: Hold</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val pos">{hold_cnt}</div>
         <div class="kpi-note">Quality gates intact (overrides AI noise)</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">AI vs Quant Conflicts</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('MISMATCH')">
+        <div class="tile-head"><span class="kpi-label">AI vs Quant Conflicts</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val">{hedged_cnt}</div>
         <div class="kpi-note">Mixed AI answers resolved quantitatively</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Fresh (&le; 7 Days)</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('FRESH')">
+        <div class="tile-head"><span class="kpi-label">Fresh (&le; 7 Days)</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val pos">{fresh_cnt}</div>
         <div class="kpi-note">Current Screener + NSE snapshot</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Stale (&gt; 7d) / Pending</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('STALE')">
+        <div class="tile-head"><span class="kpi-label">Stale (&gt; 7d) / Pending</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val {'neg' if stale_cnt > 0 else ''}">{stale_cnt} / {pending_cnt}</div>
         <div class="kpi-note">Click Run AI Verify / Re-validate</div>
-      </div>
+      </button>
     </section>
 
     {stale_banner}
 
     <div class="toolbar">
       <div class="pill-group">
-        <button type="button" class="filter-pill active" onclick="setAiFilter('ALL', this)">All ({len(pre_exit_list)})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('SELL', this)">Execute SELL ({sell_cnt})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('TRIM', this)">Trim / Verify ({trim_cnt})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('HOLD', this)">Hold ({hold_cnt})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('MISMATCH', this)">Resolved AI Conflicts ({hedged_cnt})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('STALE', this)">Stale &gt; 7d ({stale_cnt})</button>
-        <button type="button" class="filter-pill" onclick="setAiFilter('PENDING', this)">Pending ({pending_cnt})</button>
+        <button type="button" class="filter-pill active" data-fkey="ALL" onclick="setAiFilter('ALL', this)">All ({len(pre_exit_list)})</button>
+        <button type="button" class="filter-pill" data-fkey="SELL" onclick="setAiFilter('SELL', this)">Execute SELL ({sell_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="TRIM" onclick="setAiFilter('TRIM', this)">Trim / Verify ({trim_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="HOLD" onclick="setAiFilter('HOLD', this)">Hold ({hold_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="MISMATCH" onclick="setAiFilter('MISMATCH', this)">Resolved AI Conflicts ({hedged_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="FRESH" onclick="setAiFilter('FRESH', this)">Fresh &le; 7d ({fresh_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="STALE" onclick="setAiFilter('STALE', this)">Stale &gt; 7d ({stale_cnt})</button>
+        <button type="button" class="filter-pill" data-fkey="PENDING" onclick="setAiFilter('PENDING', this)">Pending ({pending_cnt})</button>
       </div>
       <div>
         <input id="ai-sym-search" class="input-sm" type="search" placeholder="Search symbol..." oninput="applyAiFilters()">
@@ -1823,6 +1897,19 @@ def render_ai_audit_page(data: dict) -> str:
       if (btn) btn.classList.add('active');
       applyAiFilters();
     }
+
+    function setAiFilterByKey(state) {
+      const btn = document.querySelector(`.toolbar .filter-pill[data-fkey="${state}"]`);
+      setAiFilter(state, btn);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const qf = (params.get('filter') || '').trim().toUpperCase();
+      if (qf && document.querySelector(`.toolbar .filter-pill[data-fkey="${qf}"]`)) {
+        setAiFilterByKey(qf);
+      }
+    });
 
     function applyAiFilters() {
       const q = (document.getElementById('ai-sym-search')?.value || '').trim().toUpperCase();
