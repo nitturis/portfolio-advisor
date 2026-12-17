@@ -127,7 +127,7 @@ class WebDashboardTests(unittest.TestCase):
                         "symbol": "BAJAJELEC",
                         "engine": "ollama:qwen3:latest",
                         "tools_used": ["get_screener_quarterly_results"],
-                        "answer": "Classification: PERMANENT DETERIORATION.",
+                        "answer": "Classification: PERMANENT DETERIORATION.\nFinal Decision: EXECUTE SELL (negative EPS).",
                         "as_of": "2020-01-01 10:00",
                     }
                 },
@@ -162,6 +162,11 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("BAJAJELEC", page2)
         self.assertIn("executeIciciOrder('BAJAJELEC', 'SELL', 92", page2)
         self.assertIn("Pre-Exit AI Verification Prompts", page2)
+        self.assertIn("AI: SELL", page2)
+        self.assertIn("/ai-audit#ai-res-BAJAJELEC", page2)
+        self.assertLess(page2.index("A. Tax-Loss Harvesting"), page2.index("B. Non-Loss Micro-Positions"))
+        self.assertLess(page2.index("B. Non-Loss Micro-Positions"), page2.index("C. Core Stock &amp; ETF Positions"))
+        self.assertLess(page2.index("C. Core Stock &amp; ETF Positions"), page2.index("D. Cross-Account Holdings"))
         self.assertIn('id="sig-modal"', page2)
         self.assertIn('class="sig-pill', page2)
         self.assertIn("explainSignal(", page2)

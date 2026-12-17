@@ -237,6 +237,9 @@ def load_portfolio_dashboard(
             mf_analytics = load_mf_analytics_cache(cfg.mf_analytics_cache_path)
             refresh_stats = {"mode": "cached", "price": price_stats}
 
+        cached_verifs = enrich_verifications_with_freshness(
+            load_verification_cache(cfg.verifications_cache_path)
+        )
         if write_reports and not holdings.empty:
             tx_df = load_icici_equity_transactions(cfg.inbox_dir)
             ledger_stats = analyze_icici_equity_ledger(holdings, tx_df, today)
@@ -252,6 +255,7 @@ def load_portfolio_dashboard(
                 mf_analytics=mf_analytics,
                 ledger_stats=ledger_stats,
                 other_investments=other_investments,
+                verifications=cached_verifs,
             )
         else:
             tx_df = load_icici_equity_transactions(cfg.inbox_dir)
@@ -275,10 +279,9 @@ def load_portfolio_dashboard(
         fundamentals=fundamentals,
         investable_net_worth=summary["investable_net_worth"],
         ledger_stats=ledger_stats,
+        verifications=cached_verifs,
     )
-    stocks["verifications"] = enrich_verifications_with_freshness(
-        load_verification_cache(cfg.verifications_cache_path)
-    )
+    stocks["verifications"] = cached_verifs
     mutual_funds = build_mutual_funds_data(
         holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats
     )

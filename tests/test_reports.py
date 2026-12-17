@@ -341,6 +341,53 @@ class SplitReportsTests(unittest.TestCase):
             self.assertEqual(len(loaded), 2)
             self.assertEqual(set(loaded["broker"].tolist()), {"Zerodha (SELF01)", "Zerodha (SPOUSE02)"})
 
+    def test_stocks_section_order_priority_sorting_and_ai_verdict_gist(self):
+        from src.analytics.reports import build_stocks_data, build_stocks_report
+
+        holdings = pd.DataFrame([
+            # Cross-account stock (should move to Section D low priority)
+            {"broker": "ICICI Direct", "symbol": "DUPSTK", "name": "DUPSTK", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 5.0, "avg_price": 100.0, "current_price": 120.0, "invested_value": 500.0, "current_value": 600.0, "unrealized_pnl": 100.0},
+            {"broker": "Zerodha", "symbol": "DUPSTK", "name": "DUPSTK", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 50.0, "avg_price": 100.0, "current_price": 120.0, "invested_value": 5000.0, "current_value": 6000.0, "unrealized_pnl": 1000.0},
+            # Loss tails (< 25k, loss): 1 strong HOLD, 1 borderline HOLD, 1 TRIM, 1 SELL
+            {"broker": "ICICI Direct", "symbol": "SAFEHOLD", "name": "SAFEHOLD", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 10.0, "avg_price": 1000.0, "current_price": 900.0, "invested_value": 10000.0, "current_value": 9000.0, "unrealized_pnl": -1000.0},
+            {"broker": "ICICI Direct", "symbol": "RISK_HOLD", "name": "RISK_HOLD", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 10.0, "avg_price": 1000.0, "current_price": 900.0, "invested_value": 10000.0, "current_value": 9000.0, "unrealized_pnl": -1000.0},
+            {"broker": "ICICI Direct", "symbol": "TRIMMED", "name": "TRIMMED", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 10.0, "avg_price": 1000.0, "current_price": 800.0, "invested_value": 10000.0, "current_value": 8000.0, "unrealized_pnl": -2000.0},
+            {"broker": "ICICI Direct", "symbol": "WEAKSELL", "name": "WEAKSELL", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 10.0, "avg_price": 1000.0, "current_price": 500.0, "invested_value": 10000.0, "current_value": 5000.0, "unrealized_pnl": -5000.0},
+            # Non-loss micro (< 25k, gain): HOLD listed first in raw DF, SELL second -> sorted SELL first
+            {"broker": "Zerodha", "symbol": "MICROHOLD", "name": "MICROHOLD", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 10.0, "avg_price": 1000.0, "current_price": 1200.0, "invested_value": 10000.0, "current_value": 12000.0, "unrealized_pnl": 2000.0},
+            {"broker": "ICICI Direct", "symbol": "MICROWK", "name": "MICROWK", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 10.0, "avg_price": 1000.0, "current_price": 1100.0, "invested_value": 10000.0, "current_value": 11000.0, "unrealized_pnl": 1000.0},
+            # Core (>= 25k): HOLD big stock listed first, SELL smaller core stock later -> sorted SELL first
+            {"broker": "Zerodha", "symbol": "COREHOLD", "name": "COREHOLD", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 100.0, "avg_price": 1000.0, "current_price": 1500.0, "invested_value": 100000.0, "current_value": 150000.0, "unrealized_pnl": 50000.0},
+            {"broker": "ICICI Direct", "symbol": "CORESELL", "name": "CORESELL", "asset_class": "Direct Equity", "plan_type": "N/A", "qty": 50.0, "avg_price": 1000.0, "current_price": 600.0, "invested_value": 50000.0, "current_value": 30000.0, "unrealized_pnl": -20000.0},
+        ])
+        fundamentals = {
+            "SAFEHOLD": {"pe": 20, "sector_pe": 25, "fii_pct": 20, "dii_pct": 20, "fii_qoq_pp": 0.5, "delivery_pct": 55, "promoter_pct": 60, "pct_vs_200dma": 5.0},
+            "RISK_HOLD": {"pe": 20, "sector_pe": 25, "fii_pct": 16, "dii_pct": 4, "fii_qoq_pp": -0.2, "pct_vs_200dma": -8.0},
+            "TRIMMED": {"pe": 20, "sector_pe": 25, "pct_vs_200dma": -5.0},
+            "WEAKSELL": {"eps_negative": True, "pct_from_52w_high": -45.0},
+            "MICROHOLD": {"pe": 18, "sector_pe": 25, "fii_pct": 25, "dii_pct": 10, "pct_vs_200dma": 3.0},
+            "MICROWK": {"eps_negative": True},
+            "COREHOLD": {"pe": 22, "sector_pe": 25, "fii_pct": 30, "dii_pct": 15, "pct_vs_200dma": 4.0},
+            "CORESELL": {"eps_negative": True, "pct_from_52w_high": -40.0},
+        }
+        verifs = {
+            "WEAKSELL": {"answer": "- **Classification**: PERMANENT DETERIORATION.\n- **Final Decision**: EXECUTE SELL (negative EPS).", "as_of": "2026-12-16 10:00"},
+            "TRIMMED": {"answer": "- **Classification**: TEMPORARY CYCLE.\n- **Final Decision**: HOLD & MONITOR (verify KPIs before selling).", "as_of": "2026-12-16 10:00"},
+        }
+        data = build_stocks_data(holdings, _sample_profile(), date(2026, 12, 16), fundamentals=fundamentals, verifications=verifs)
+        self.assertEqual([r["symbol"] for r in data["loss_tails"]], ["WEAKSELL", "TRIMMED", "RISK_HOLD", "SAFEHOLD"])
+        self.assertEqual([r["symbol"] for r in data["micro_gains"]], ["MICROWK", "MICROHOLD"])
+        self.assertEqual([r["symbol"] for r in data["core_positions"]], ["CORESELL", "COREHOLD"])
+        self.assertEqual(data["loss_tails"][0]["ai_verdict"]["call"], "SELL")
+        self.assertEqual(data["loss_tails"][1]["ai_verdict"]["call"], "HOLD")
+
+        md = build_stocks_report(holdings, _sample_profile(), date(2026, 12, 16), fundamentals=fundamentals, verifications=verifs)
+        self.assertLess(md.index("## A. Tax-Loss Harvesting"), md.index("## B. Non-Loss Micro-Positions"))
+        self.assertLess(md.index("## B. Non-Loss Micro-Positions"), md.index("## C. Core Stock & ETF Positions"))
+        self.assertLess(md.index("## C. Core Stock & ETF Positions"), md.index("## D. Cross-Account Holdings"))
+        self.assertIn("**AI: SELL**", md)
+        self.assertIn("**AI: HOLD**", md)
+
 
 if __name__ == "__main__":
     unittest.main()

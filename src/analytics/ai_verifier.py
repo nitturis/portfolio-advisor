@@ -201,6 +201,48 @@ def enrich_verifications_with_freshness(
     return out
 
 
+def extract_ai_verdict_gist(entry: dict | None) -> dict | None:
+    """Extract normalized call (`SELL`/`TRIM`/`HOLD`), classification, and 1-line summary from AI audit."""
+    if not entry or not isinstance(entry, dict):
+        return None
+    ans = str(entry.get("answer") or "").strip()
+    if not ans:
+        return None
+
+    dec_match = re.search(r"Final Decision\s*\*?\*?\s*:\s*\*?\*?\s*(.+)", ans, re.I)
+    dec_line = dec_match.group(1).strip() if dec_match else ans.splitlines()[-1].strip()
+    lead = re.split(r"[(\n]", dec_line, maxsplit=1)[0].strip(" .*`:-").upper()
+
+    if "TRIM" in lead or "REDUCE" in lead:
+        call = "TRIM"
+    elif "SELL" in lead or "EXIT" in lead:
+        call = "SELL"
+    elif "HOLD" in lead:
+        call = "HOLD"
+    else:
+        call = "REVIEW"
+
+    cls_match = re.search(r"Classification\s*\*?\*?\s*:\s*\*?\*?\s*([^(.\n]+)", ans, re.I)
+    cls_label = cls_match.group(1).strip(" .*`:-") if cls_match else ""
+    cls_short = cls_label.title() if cls_label else ""
+
+    reason_m = re.search(r"\(([^)]+)\)", dec_line)
+    reason = reason_m.group(1).strip() if reason_m else ""
+    if len(reason) > 115:
+        reason = reason[:112].rstrip() + "..."
+
+    summary_parts = [p for p in (cls_short, reason) if p]
+    return {
+        "call": call,
+        "decision_label": lead or call,
+        "classification": cls_short,
+        "summary": " — ".join(summary_parts) if summary_parts else (lead or call),
+        "as_of": str(entry.get("as_of") or ""),
+        "age_label": str(entry.get("age_label") or ""),
+        "is_stale": bool(entry.get("is_stale")),
+    }
+
+
 def load_verification_cache(cache_path: str = DEFAULT_CACHE_PATH) -> dict[str, dict]:
     if not cache_path or not os.path.exists(cache_path):
         return {}

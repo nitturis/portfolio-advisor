@@ -5,6 +5,10 @@ import shutil
 
 import pandas as pd
 
+from src.analytics.ai_verifier import (
+    enrich_verifications_with_freshness,
+    extract_ai_verdict_gist,
+)
 from src.analytics.engine import (
     _allocate_goal_sips,
     _build_fd_maturity_alerts,
@@ -379,8 +383,16 @@ def _classify_micro_stocks(
         pnl = float(r["pnl"])
         broker = r["broker"]
         is_loss = pnl < 0
-        sig = assess_stock_signal(fund_map.get(sym), is_loss=is_loss, is_micro=True)
+        fund = fund_map.get(sym)
+        sig = assess_stock_signal(fund, is_loss=is_loss, is_micro=True)
         verdict = sig["verdict"]
+        score = int(sig["score"]) if sig.get("score") is not None else 0
+        dma200 = (fund or {}).get("pct_vs_200dma")
+        dd52 = (fund or {}).get("pct_from_52w_high")
+        inst_qoq = (
+            float((fund or {}).get("fii_qoq_pp") or 0.0)
+            + float((fund or {}).get("dii_qoq_pp") or 0.0)
+        )
 
         if is_loss:
             if "HARVEST / EXIT" in verdict or "TAX-LOSS HARVEST" in verdict:
@@ -401,6 +413,10 @@ def _classify_micro_stocks(
                 "est_loss_booked": pnl * (sell_qty / qty) if qty > 0 else 0.0,
                 "verdict": verdict,
                 "summary": sig["summary"],
+                "score": score,
+                "pct_vs_200dma": dma200,
+                "pct_from_52w_high": dd52,
+                "inst_qoq": inst_qoq,
             })
         else:
             sell_qty = qty if "PRUNE / EXIT" in verdict else 0
@@ -415,10 +431,29 @@ def _classify_micro_stocks(
                 "pnl": pnl,
                 "verdict": verdict,
                 "summary": sig["summary"],
+                "score": score,
+                "pct_vs_200dma": dma200,
+                "pct_from_52w_high": dd52,
+                "inst_qoq": inst_qoq,
             })
 
-    loss_rows.sort(key=lambda x: x["pnl"])
-    gain_rows.sort(key=lambda x: x["val"])
+    def _loss_sort_key(item: dict) -> tuple:
+        if "HARVEST / EXIT" in item["verdict"] or "TAX-LOSS HARVEST" in item["verdict"]:
+            grp = 0
+        elif item["sell_qty"] > 0:
+            grp = 1
+        else:
+            grp = 2
+        dma = float(item["pct_vs_200dma"]) if item.get("pct_vs_200dma") is not None else 0.0
+        dd = float(item["pct_from_52w_high"]) if item.get("pct_from_52w_high") is not None else 0.0
+        return (grp, int(item.get("score", 0)), dma, float(item.get("inst_qoq", 0.0)), dd, float(item["pnl"]))
+
+    def _gain_sort_key(item: dict) -> tuple:
+        grp = 0 if item["sell_qty"] > 0 else 1
+        return (grp, int(item.get("score", 0)), float(item["val"]))
+
+    loss_rows.sort(key=_loss_sort_key)
+    gain_rows.sort(key=_gain_sort_key)
     return loss_rows, gain_rows
 
 
@@ -452,6 +487,7 @@ def build_stocks_data(
     fundamentals: dict[str, dict] | None = None,
     investable_net_worth: float | None = None,
     ledger_stats: dict | None = None,
+    verifications: dict[str, dict] | None = None,
 ) -> dict:
     """Compute structured Stocks & ETFs recommendations, guardrails, and broker action payloads."""
     if holdings.empty:
@@ -462,6 +498,7 @@ def build_stocks_data(
         return {"ref_date": str(ref_date), "empty": True, "reason": "No Stock/ETF holdings found."}
 
     fund_map = fundamentals or {}
+    verif_map = enrich_verifications_with_freshness(verifications or {})
     ledger_per_sym = (ledger_stats or {}).get("per_symbol", {}) if (ledger_stats or {}).get("available") else {}
     cross_plans_raw = plan_cross_account_exits(holdings, fund_map, profile)
     dup_syms = {p["symbol"] for p in cross_plans_raw}
@@ -522,8 +559,15 @@ def build_stocks_data(
             "action_kind": action_kind,
             "target_broker": target_broker,
             "order_qty": order_qty,
+            "ai_verdict": extract_ai_verdict_gist(verif_map.get(p["symbol"])),
             **self_tax,
         })
+    cross_accounts.sort(
+        key=lambda x: (
+            0 if x["action_kind"] == "SELL" else (1 if x["action_kind"] == "TRIM" else 2),
+            x["symbol"],
+        )
+    )
 
     loss_by_bucket: dict[str, float] = {}
     loss_tails: list[dict] = []
@@ -549,6 +593,7 @@ def build_stocks_data(
             "sell_amt": sell_amt,
             "action_cell": action_cell,
             "action_kind": action_kind,
+            "ai_verdict": extract_ai_verdict_gist(verif_map.get(r["symbol"])),
             **tax_info,
         })
 
@@ -578,6 +623,7 @@ def build_stocks_data(
             "topup_sh": topup_sh,
             "action_cell": action_cell,
             "action_kind": action_kind,
+            "ai_verdict": extract_ai_verdict_gist(verif_map.get(r["symbol"])),
             **tax_info,
         })
 
@@ -599,10 +645,12 @@ def build_stocks_data(
             summary = ""
             sig_str = "[ETF / Index]"
             action_kind = "HOLD"
+            score = 99
         else:
             sig = assess_stock_signal(fund, is_loss=(pnl < 0), is_micro=False)
             verdict = sig["verdict"]
             summary = sig["summary"]
+            score = int(sig["score"]) if sig.get("score") is not None else 0
             sig_str = _md_cell(f"[{verdict}] {summary}")
             pe = (fund or {}).get("pe")
             dd = (fund or {}).get("pct_from_52w_high")
@@ -652,11 +700,22 @@ def build_stocks_data(
             "verdict": verdict,
             "summary": summary,
             "sig_str": sig_str,
+            "score": score,
             "action_kind": action_kind,
             "sell_qty": sell_qty,
             "sell_amt": sell_amt,
+            "ai_verdict": extract_ai_verdict_gist(verif_map.get(sym)),
             **tax_info,
         })
+
+    core_positions.sort(
+        key=lambda x: (
+            0 if x["action_kind"] == "SELL" else (1 if x["action_kind"] == "TRIM" else (2 if x["asset"] == "Direct Equity" else 3)),
+            int(x.get("score", 99)),
+            -float(x["val"]),
+            x["symbol"],
+        )
+    )
 
     conc_alerts: list[dict] = []
     conc_hits = (
@@ -696,6 +755,7 @@ def build_stocks_data(
             "symbol": sym,
             "act": act,
             "sig_sum": sig_sum,
+            "ai_verdict": extract_ai_verdict_gist(verif_map.get(sym)),
             "prompt": (
                 f"Is {sym}'s weakness caused by a temporary industry cycle (with ROCE > 15% and intact market share) "
                 f"or permanent business deterioration? List the 2 quarterly KPIs to verify on Screener/BSE before exiting."
@@ -719,7 +779,15 @@ def build_stocks_data(
         "micro_gains": micro_gains,
         "core_positions": core_positions,
         "pre_exit_prompts": pre_exit_prompts,
+        "verifications": verif_map,
     }
+
+
+def _fmt_ai_md(ai_v: dict | None) -> str:
+    if not ai_v:
+        return ""
+    stale = " · Stale >7d" if ai_v.get("is_stale") else ""
+    return f" · **AI: {ai_v['call']}** ({ai_v['summary']}{stale})"
 
 
 def build_stocks_report(
@@ -729,6 +797,7 @@ def build_stocks_report(
     fundamentals: dict[str, dict] | None = None,
     investable_net_worth: float | None = None,
     ledger_stats: dict | None = None,
+    verifications: dict[str, dict] | None = None,
 ) -> str:
     """Build a Markdown Stocks & ETFs action report with IPS guardrails and exact share plans."""
     data = build_stocks_data(
@@ -738,6 +807,7 @@ def build_stocks_report(
         fundamentals=fundamentals,
         investable_net_worth=investable_net_worth,
         ledger_stats=ledger_stats,
+        verifications=verifications,
     )
     lines: list[str] = [
         f"# Stocks & ETFs Action Report ({ref_date})",
@@ -771,34 +841,19 @@ def build_stocks_report(
             f"is **{top['pct_nw']:.1f}%** (Rs. {top['val']:,.0f})."
         )
 
-    cross_accounts = data["cross_accounts"]
-    lines.extend([
-        "",
-        f"## A. Cross-Account Holdings ({len(cross_accounts)} Stocks Across Multiple Accounts)",
-        "",
-        "Keep separate-PAN low-cost core positions untouched unless exiting a weak stock; consolidate small or high-cost primary-account stubs if simplifying.",
-        "",
-        "| Symbol | Primary / Small Leg (Qty / Val / P&L) | Core / Spouse Leg (Qty / Val / P&L) | Action | Sell Qty & Amount | Signals | Rationale |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
-    ])
-    for p in cross_accounts:
-        sig_str = _md_cell(f"[{p['signal']['verdict']}] {p['signal']['summary']}")
-        if p.get("tax_lot_note"):
-            sig_str = _md_cell(f"{sig_str} · ICICI: {p['tax_lot_note']}")
-        lines.append(
-            f"| **{p['symbol']}** | {p['s_str']} | {p['w_str']} | `{p['action']}` | {p['sell_note']} | {sig_str} | {_md_cell(p['rationale'])} |"
-        )
-
     loss_tails = data["loss_tails"]
     lines.extend([
         "",
-        f"## B. Tax-Loss Harvesting & Quality-Dip Review (< Rs. 25k, Loss < 0 | {len(loss_tails)} Non-Overlap Stocks)",
+        f"## A. Tax-Loss Harvesting & Quality-Dip Review (< Rs. 25k, Loss < 0 | {len(loss_tails)} Non-Overlap Stocks)",
         "",
-        "| Symbol | Tax Bucket | Qty | Action (Hold / Sell Qty & Amt) | Value (Rs.) | P&L (Rs.) | Verdict | Signals |",
+        "> **Priority Order:** `SELL` / `TRIM` stocks grouped at the top; `HOLD` stocks ordered by risk of deteriorating into `REVIEW / TRIM` (lowest score & weakest trend/drawdown first).",
+        "",
+        "| Symbol | Tax Bucket | Qty | Action (Hold / Sell Qty & Amt) | Value (Rs.) | P&L (Rs.) | Verdict | Signals & AI Gist |",
         "| :--- | :--- | ---: | :--- | ---: | ---: | :--- | :--- |",
     ])
     for r in loss_tails:
         sig_txt = f"{r['summary']} · {r['tax_lot_note']}" if r.get("tax_lot_note") else r["summary"]
+        sig_txt += _fmt_ai_md(r.get("ai_verdict"))
         lines.append(
             f"| **{r['symbol']}** | {r['b_short']} | {r['qty']} | {r['action_cell']} | {r['val']:,.0f} | "
             f"{r['pnl']:+,.0f} | **{r['verdict']}** | {_md_cell(sig_txt)} |"
@@ -817,13 +872,16 @@ def build_stocks_report(
     micro_gains = data["micro_gains"]
     lines.extend([
         "",
-        f"## C. Non-Loss Micro-Positions (< Rs. 25k, P&L >= 0 | {len(micro_gains)} Non-Overlap Stocks)",
+        f"## B. Non-Loss Micro-Positions (< Rs. 25k, P&L >= 0 | {len(micro_gains)} Non-Overlap Stocks)",
         "",
-        "| Symbol | Tax Bucket | Qty | Action (Hold / Invest / Sell) | Value (Rs.) | P&L (Rs.) | Verdict | Signals |",
+        "> `SELL` / `PRUNE` candidates listed first; `HOLD` / consolidate lots later.",
+        "",
+        "| Symbol | Tax Bucket | Qty | Action (Hold / Invest / Sell) | Value (Rs.) | P&L (Rs.) | Verdict | Signals & AI Gist |",
         "| :--- | :--- | ---: | :--- | ---: | ---: | :--- | :--- |",
     ])
     for r in micro_gains:
         sig_txt = f"{r['summary']} · {r['tax_lot_note']}" if r.get("tax_lot_note") else r["summary"]
+        sig_txt += _fmt_ai_md(r.get("ai_verdict"))
         lines.append(
             f"| **{r['symbol']}** | {r['b_short']} | {r['qty']} | {r['action_cell']} | {r['val']:,.0f} | "
             f"{r['pnl']:+,.0f} | **{r['verdict']}** | {_md_cell(sig_txt)} |"
@@ -832,18 +890,38 @@ def build_stocks_report(
     core_positions = data["core_positions"]
     lines.extend([
         "",
-        f"## D. Core Stock & ETF Positions (>= Rs. 25k, Non-Overlap | {len(core_positions)} Positions)",
+        f"## C. Core Stock & ETF Positions (>= Rs. 25k, Non-Overlap | {len(core_positions)} Positions)",
         "",
-        "> **Where to Invest Next?** Pause fresh direct-stock buys while holding > 20 direct stocks or overweight equity; route new SIPs into low-cost Direct Mutual Funds inside each owner's respective PAN account (avoid transferring Self winners to Spouse PAN due to capital-gains tax + Sec 64(1) clubbing).",
+        "> **Where to Invest Next?** `SELL` & `TRIM` candidates listed first (`HOLD` & core ETFs later). Pause fresh direct-stock buys while holding > 20 direct stocks or overweight equity; route new SIPs into low-cost Direct Mutual Funds inside each owner's respective PAN account (avoid transferring Self winners to Spouse PAN due to capital-gains tax + Sec 64(1) clubbing).",
         "",
-        "| Symbol | Tax Bucket | Asset Class | Qty | Value (Rs.) | P&L (Rs.) | Recommendation (Hold / Sell Qty & Amt) | Verdict & Signals |",
+        "| Symbol | Tax Bucket | Asset Class | Qty | Value (Rs.) | P&L (Rs.) | Recommendation (Hold / Sell Qty & Amt) | Verdict, Signals & AI Gist |",
         "| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |",
     ])
     for r in core_positions:
         sig_txt = f"{r['sig_str']} · {r['tax_lot_note']}" if r.get("tax_lot_note") else r["sig_str"]
+        sig_txt += _fmt_ai_md(r.get("ai_verdict"))
         lines.append(
             f"| **{r['symbol']}** | {r['b_short']} | {r['asset']} | {r['qty']} | "
             f"{r['val']:,.0f} | {r['pnl']:+,.0f} | {r['rec']} | {_md_cell(sig_txt)} |"
+        )
+
+    cross_accounts = data["cross_accounts"]
+    lines.extend([
+        "",
+        f"## D. Cross-Account Holdings ({len(cross_accounts)} Stocks Across Multiple Accounts — Low Priority / Later Consolidation)",
+        "",
+        "Low priority for immediate action (non-threat unless weak): separate-PAN low-cost core positions can remain untouched; consolidate small primary-account stubs later when convenient.",
+        "",
+        "| Symbol | Primary / Small Leg (Qty / Val / P&L) | Core / Spouse Leg (Qty / Val / P&L) | Action | Sell Qty & Amount | Signals & AI Gist | Rationale |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ])
+    for p in cross_accounts:
+        sig_str = _md_cell(f"[{p['signal']['verdict']}] {p['signal']['summary']}")
+        if p.get("tax_lot_note"):
+            sig_str = _md_cell(f"{sig_str} · ICICI: {p['tax_lot_note']}")
+        sig_str = _md_cell(sig_str + _fmt_ai_md(p.get("ai_verdict")))
+        lines.append(
+            f"| **{p['symbol']}** | {p['s_str']} | {p['w_str']} | `{p['action']}` | {p['sell_note']} | {sig_str} | {_md_cell(p['rationale'])} |"
         )
 
     if data["pre_exit_prompts"]:
@@ -855,8 +933,9 @@ def build_stocks_report(
             "",
         ])
         for p in data["pre_exit_prompts"]:
+            ai_part = _fmt_ai_md(p.get("ai_verdict"))
             lines.append(
-                f"- **`{p['symbol']}`** (`{p['act']}` · _{_md_cell(p['sig_sum'])}_): \"{p['prompt']}\""
+                f"- **`{p['symbol']}`** (`{p['act']}` · _{_md_cell(p['sig_sum'])}_){ai_part}: \"{p['prompt']}\""
             )
 
     return "\n".join(lines) + "\n"
@@ -1625,6 +1704,7 @@ def write_all_reports(
     mf_analytics: dict[str, dict] | None = None,
     ledger_stats: dict | None = None,
     other_investments: pd.DataFrame | None = None,
+    verifications: dict[str, dict] | None = None,
 ) -> dict[str, str]:
     """Generate and write Markdown Summary, Stocks, and Mutual Funds report files."""
     os.makedirs(outdir, exist_ok=True)
@@ -1664,6 +1744,7 @@ def write_all_reports(
         fundamentals=fundamentals,
         investable_net_worth=investable_nw,
         ledger_stats=ledger_stats,
+        verifications=verifications,
     )
     mf_txt = build_mutual_funds_report(
         holdings, profile, ref_date, mf_analytics=mf_analytics, ledger_stats=ledger_stats

@@ -2,6 +2,7 @@ import argparse
 from datetime import date
 import os
 import pandas as pd
+from src.analytics.ai_verifier import load_verification_cache
 from src.analytics.reports import archive_old_reports, write_all_reports
 from src.analytics.transactions import analyze_icici_equity_ledger
 from src.ingest.fundamentals import load_fundamentals_cache, refresh_equity_fundamentals
@@ -55,6 +56,11 @@ def main():
         "--mf-analytics-cache",
         default="data/cache/mf_analytics.json",
         help="Local Varsity MF rolling & risk analytics cache path",
+    )
+    parser.add_argument(
+        "--verifications-cache",
+        default="data/cache/pre_exit_verifications.json",
+        help="Local IPS [1.3.D] Pre-Exit AI verification cache path",
     )
     parser.add_argument(
         "--refresh-prices",
@@ -161,6 +167,7 @@ def main():
         archived = archive_old_reports(args.outdir, today)
         if archived:
             print(f"[Archive] Moved {len(archived)} old report(s) to {os.path.join(args.outdir, 'archive')}")
+    verifications = load_verification_cache(args.verifications_cache)
     outputs = write_all_reports(
         args.outdir,
         holdings,
@@ -173,6 +180,7 @@ def main():
         mf_analytics=mf_analytics,
         ledger_stats=ledger_stats,
         other_investments=other_investments,
+        verifications=verifications,
     )
 
     print(outputs["summary_text"])

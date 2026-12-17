@@ -68,6 +68,31 @@ def _render_signal_pills(symbol: str, verdict: str, summary: str) -> str:
     return f'<div class="sig-pills">{"".join(pills)}</div>'
 
 
+def _render_ai_gist_chip(ai_v: dict | None, symbol: str) -> str:
+    """Render inline AI decision gist chip linking directly to `/ai-audit#ai-res-<SYMBOL>`."""
+    if not ai_v:
+        return ""
+    call = str(ai_v.get("call") or "REVIEW").upper()
+    cls_map = {
+        "SELL": "badge-sell",
+        "TRIM": "badge-trim",
+        "HOLD": "badge-hold",
+    }
+    badge_cls = cls_map.get(call, "badge-neutral")
+    summary_txt = str(ai_v.get("summary") or "")
+    if len(summary_txt) > 95:
+        summary_txt = summary_txt[:92].rstrip() + "..."
+    stale_tag = ' <span class="badge badge-trim">Stale &gt;7d</span>' if ai_v.get("is_stale") else ""
+    return (
+        f'<div class="ai-gist">'
+        f'<a href="/ai-audit#ai-res-{_e(symbol)}" class="badge {badge_cls}" style="text-decoration:none" '
+        f'title="Open full IPS [1.3.D] AI audit for {_e(symbol)}">AI: {_e(call)} ↗</a>'
+        f'{stale_tag}'
+        f'<span class="muted">{_e(summary_txt)}</span>'
+        f'</div>'
+    )
+
+
 def _broker_action_buttons(
     broker: str,
     symbol: str,
@@ -451,6 +476,8 @@ tr:hover td { background: #fafcff; }
 .sig-pill-good:hover { background: #d1fae5; }
 .sig-pill-warn { background: #fffbeb; color: #92400e; border-color: #fde68a; }
 .sig-pill-warn:hover { background: #fef3c7; }
+.ai-gist { margin-top: 5px; font-size: 11.5px; line-height: 1.4; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.sig-explain-box:target { outline: 2px solid var(--accent); background: #eff6ff; }
 
 .modal-backdrop {
   position: fixed;
@@ -1203,6 +1230,7 @@ def render_stocks_page(data: dict) -> str:
         )
         amt_txt = _inr(p["sell_amt"]) if p["sell_qty"] > 0 else f"Hold (opt. trim {p['part_qty']} sh)"
         cross_tax = f'<div class="muted">FIFO: {_e(p["tax_lot_note"])}</div>' if p.get("tax_lot_note") else ""
+        ai_chip = _render_ai_gist_chip(p.get("ai_verdict"), sym)
         cross_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{bucket_tag}">'
             f'<td><strong>{_e(sym)}</strong>{cross_tax}</td>'
@@ -1210,12 +1238,12 @@ def render_stocks_page(data: dict) -> str:
             f'<td>{_e(p["w_str"])}</td>'
             f'<td>{_badge_for_action(act_kind, p["action"])}</td>'
             f'<td><strong>{p["sell_qty"] if p["sell_qty"] > 0 else "HOLD"}</strong> <span class="muted">{_e(amt_txt)}</span>{btn_html}</td>'
-            f'<td class="sig">{_badge_for_verdict(p["signal"]["verdict"], sym, p["signal"]["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, p["signal"]["verdict"], p["signal"]["summary"])}</div></td>'
+            f'<td class="sig">{_badge_for_verdict(p["signal"]["verdict"], sym, p["signal"]["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, p["signal"]["verdict"], p["signal"]["summary"])}</div>{ai_chip}</td>'
             f'<td class="sig">{_e(p["rationale"])}</td>'
             f'</tr>'
         )
 
-    # Loss tail rows
+    # Loss tail rows (SELL/TRIM grouped first; HOLD ordered by proximity to falling into TRIM/SELL)
     loss_rows = []
     for r in st["loss_tails"]:
         sym = r["symbol"]
@@ -1227,6 +1255,12 @@ def render_stocks_page(data: dict) -> str:
         )
         act_label = f"SELL {r['sell_qty']}/{r['qty']} ({_inr(r['sell_amt'])})" if r["sell_qty"] > 0 else f"HOLD (0/{r['qty']})"
         tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
+        risk_badge = (
+            '<div style="margin-top:4px"><span class="badge badge-trim">Borderline · 1pt above TRIM</span></div>'
+            if act_kind == "HOLD" and int(r.get("score", 99)) == 2
+            else ""
+        )
+        ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
         loss_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
             f'<td><strong>{_e(sym)}</strong></td>'
@@ -1235,12 +1269,12 @@ def render_stocks_page(data: dict) -> str:
             f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}</td>'
             f'<td class="num">{_inr(r["val"])}</td>'
             f'<td class="num neg">{_inr(r["pnl"], True)}</td>'
-            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}</td>'
-            f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}</td>'
+            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}{risk_badge}</td>'
+            f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}{ai_chip}</td>'
             f'</tr>'
         )
 
-    # Micro gain rows
+    # Micro gain rows (SELL first, HOLD later)
     micro_rows = []
     for r in st["micro_gains"]:
         sym = r["symbol"]
@@ -1254,6 +1288,7 @@ def render_stocks_page(data: dict) -> str:
             btn_html = _broker_action_buttons("Zerodha", sym, "BUY", max(1, r["topup_sh"]), r["ltp"],
                                               label=f"Kite BUY {r['topup_sh']}")
         tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
+        ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
         micro_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
             f'<td><strong>{_e(sym)}</strong></td>'
@@ -1263,11 +1298,11 @@ def render_stocks_page(data: dict) -> str:
             f'<td class="num">{_inr(r["val"])}</td>'
             f'<td class="num pos">{_inr(r["pnl"], True)}</td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}</td>'
-            f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}</td>'
+            f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}{ai_chip}</td>'
             f'</tr>'
         )
 
-    # Core rows
+    # Core rows (SELL / TRIM first, HOLD & ETFs later)
     core_rows = []
     for r in st["core_positions"]:
         sym = r["symbol"]
@@ -1285,6 +1320,7 @@ def render_stocks_page(data: dict) -> str:
             rec_txt = f"HOLD ({r['qty']} sh)"
         pnl_cls = "pos" if r["pnl"] >= 0 else "neg"
         tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
+        ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
         core_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
             f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(r["asset"])}</div></td>'
@@ -1293,7 +1329,7 @@ def render_stocks_page(data: dict) -> str:
             f'<td class="num">{_inr(r["val"])}</td>'
             f'<td class="num {pnl_cls}">{_inr(r["pnl"], True)}</td>'
             f'<td>{_badge_for_action(act_kind, rec_txt)}{btn_html}</td>'
-            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, r["verdict"], r["summary"])}</div></td>'
+            f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, r["verdict"], r["summary"])}</div>{ai_chip}</td>'
             f'</tr>'
         )
 
@@ -1359,28 +1395,13 @@ def render_stocks_page(data: dict) -> str:
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">A. Cross-Account Holdings ({len(st['cross_accounts'])} Stocks Across Multiple Accounts)</h2>
-          <p class="card-sub">Keep separate-PAN low-cost core positions untouched unless exiting a weak stock; consolidate small primary-account stubs if simplifying.</p>
+          <h2 class="card-title">A. Tax-Loss Harvesting &amp; Quality-Dip Review (&lt; Rs. 25k, Loss &lt; 0 | {len(st['loss_tails'])} Stocks)</h2>
+          <p class="card-sub">SELL &amp; TRIM stocks grouped together first; HOLD stocks ordered by risk of falling into TRIM/SELL · Harvestable Loss: {loss_summary_str}</p>
         </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Primary / Small Leg (Qty / Val / P&amp;L)</th><th>Core / Spouse Leg (Qty / Val / P&amp;L)</th><th>Action</th><th>Order &amp; Execute</th><th>Signals</th><th>Rationale</th></tr></thead>
-          <tbody>{''.join(cross_rows)}</tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">B. Tax-Loss Harvesting &amp; Quality-Dip Review (&lt; Rs. 25k, Loss &lt; 0 | {len(st['loss_tails'])} Stocks)</h2>
-          <p class="card-sub">Harvestable Loss Summary (By Account): {loss_summary_str}</p>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals &amp; AI Gist</th></tr></thead>
           <tbody>{''.join(loss_rows)}</tbody>
         </table>
       </div>
@@ -1389,13 +1410,13 @@ def render_stocks_page(data: dict) -> str:
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">C. Non-Loss Micro-Positions (&lt; Rs. 25k, P&amp;L &ge; 0 | {len(st['micro_gains'])} Stocks)</h2>
-          <p class="card-sub">Prune weak micro-lots; pause new buys on strong lots until total stock count approaches 15–20.</p>
+          <h2 class="card-title">B. Non-Loss Micro-Positions (&lt; Rs. 25k, P&amp;L &ge; 0 | {len(st['micro_gains'])} Stocks)</h2>
+          <p class="card-sub">SELL / prune candidates listed first; HOLD / consolidate candidates listed later.</p>
         </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals &amp; AI Gist</th></tr></thead>
           <tbody>{''.join(micro_rows)}</tbody>
         </table>
       </div>
@@ -1404,13 +1425,13 @@ def render_stocks_page(data: dict) -> str:
     <section class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">D. Core Stock &amp; ETF Positions (&ge; Rs. 25k | {len(st['core_positions'])} Positions)</h2>
-          <p class="card-sub">Full-sell weak loss-making/negative-EPS holdings, 25% profit-trim stretched P/E peaks, and hold quality compounders &amp; core ETFs.</p>
+          <h2 class="card-title">C. Core Stock &amp; ETF Positions (&ge; Rs. 25k | {len(st['core_positions'])} Positions)</h2>
+          <p class="card-sub">SELL &amp; 25% TRIM candidates first; HOLD compounders &amp; core ETFs later.</p>
         </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Recommendation &amp; Execute</th><th>Verdict &amp; YoY Signals</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Recommendation &amp; Execute</th><th>Verdict, YoY Signals &amp; AI Gist</th></tr></thead>
           <tbody>{''.join(core_rows)}</tbody>
         </table>
       </div>
@@ -1419,8 +1440,23 @@ def render_stocks_page(data: dict) -> str:
     <section class="card">
       <div class="card-header">
         <div>
+          <h2 class="card-title">D. Cross-Account Holdings ({len(st['cross_accounts'])} Stocks Across Multiple Accounts — Low Priority / Later Consolidation)</h2>
+          <p class="card-sub">Low priority for immediate action: separate-PAN core holdings are not threatened if kept untouched; consolidate small primary-account stubs later when convenient.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol</th><th>Primary / Small Leg (Qty / Val / P&amp;L)</th><th>Core / Spouse Leg (Qty / Val / P&amp;L)</th><th>Action</th><th>Order &amp; Execute</th><th>Signals &amp; AI Gist</th><th>Rationale</th></tr></thead>
+          <tbody>{''.join(cross_rows)}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
           <h2 class="card-title">E. Pre-Exit AI Verification Prompts (IPS [1.3.D])</h2>
-          <p class="card-sub">Results &amp; timestamps live in the dedicated <strong>AI Exit Audit</strong> tab: <strong>{fresh_cnt} Fresh</strong> (&le; 7d) · <strong>{stale_cnt} Stale</strong> (&gt; 7d) · <strong>{pending_cnt} Pending</strong></p>
+          <p class="card-sub">Inline <strong>AI: HOLD / SELL / TRIM</strong> gists appear on matching rows above; full answers &amp; timestamps live in the <strong>AI Exit Audit</strong> tab: <strong>{fresh_cnt} Fresh</strong> (&le; 7d) · <strong>{stale_cnt} Stale</strong> (&gt; 7d) · <strong>{pending_cnt} Pending</strong></p>
         </div>
         <a href="/ai-audit" class="btn btn-primary">Open 4. AI Exit Audit (1.3.D) →</a>
       </div>
