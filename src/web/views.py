@@ -1129,6 +1129,15 @@ def render_overview_page(data: dict) -> str:
     full_exit_tile_num = fc_sell if pre_exit_items else (h.get('weak_exits', 0) + h.get('gain_prunes', 0))
     trim_tile_num = fc_trim if pre_exit_items else h.get('part_trims', 0)
 
+    opp_bundle = data.get("opportunities") or {}
+    st_buy_cnt = int(opp_bundle.get("buy_count") or 0)
+    mf_bundle = data.get("mutual_funds") or {}
+    mf_cnts = mf_bundle.get("mf_action_counts") or {}
+    mf_buy_cnt = int(mf_cnts.get("BUY") or 0)
+    mf_sell_cnt = int(mf_cnts.get("SELL") or 0)
+    mf_trim_cnt = int(mf_cnts.get("TRIM") or 0)
+    mf_hold_cnt = int(mf_cnts.get("HOLD") or 0)
+
     body_tiles_html = f"""
     <section class="kpi-grid">
       <a href="#net-worth-split" class="kpi-card kpi-tile">
@@ -1167,10 +1176,25 @@ def render_overview_page(data: dict) -> str:
           <div class="kpi-val">{full_exit_tile_num} Execute SELL</div>
         </div>
         <div class="tile-sublinks">
+          <a href="/opportunities?filter=BUY" class="tile-mini-pill" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe" onclick="event.stopPropagation()">{st_buy_cnt} BUY</a>
           <a href="/ai-audit?filter=SELL" class="tile-mini-pill tile-mini-sell" onclick="event.stopPropagation()">{full_exit_tile_num} Execute SELL</a>
           <a href="/ai-audit?filter=TRIM" class="tile-mini-pill tile-mini-trim" onclick="event.stopPropagation()">{trim_tile_num} Trim</a>
-          <a href="/ai-audit?filter=HOLD" class="tile-mini-pill" onclick="event.stopPropagation()">{fc_hold} Hold</a>
+          <a href="/stocks?action=HOLD" class="tile-mini-pill" onclick="event.stopPropagation()">{fc_hold} Hold</a>
           <a href="/stocks#cross-account" class="tile-mini-pill" onclick="event.stopPropagation()">{h.get('cross_count', 0)} Cross-Acct</a>
+        </div>
+      </div>
+      <div class="kpi-card kpi-tile kpi-tile-featured" role="link" tabindex="0"
+           onclick="window.location.href='/mutual-funds'"
+           onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();window.location.href='/mutual-funds';}}">
+        <div>
+          <div class="tile-head"><span class="kpi-label">Mutual Funds Summary</span><span class="tile-arrow">MF Call ↗</span></div>
+          <div class="kpi-val">{mf_sell_cnt + mf_trim_cnt} Switch / Trim</div>
+        </div>
+        <div class="tile-sublinks">
+          <a href="/mutual-funds?action=BUY" class="tile-mini-pill" style="background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe" onclick="event.stopPropagation()">{mf_buy_cnt} BUY / SIP</a>
+          <a href="/mutual-funds?action=SELL" class="tile-mini-pill tile-mini-sell" onclick="event.stopPropagation()">{mf_sell_cnt} Exit Regular</a>
+          <a href="/mutual-funds?action=TRIM" class="tile-mini-pill tile-mini-trim" onclick="event.stopPropagation()">{mf_trim_cnt} Trim / Part-Sw</a>
+          <a href="/mutual-funds?action=HOLD" class="tile-mini-pill" onclick="event.stopPropagation()">{mf_hold_cnt} Hold</a>
         </div>
       </div>
     </section>"""
@@ -1392,14 +1416,18 @@ def render_stocks_page(data: dict) -> str:
             else ""
         )
         ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
+        avg_buy = float(r.get("avg_price") or r.get("ltp") or 0.0)
+        inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
+        pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
+        rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">View Recommendation ↗</a></div>'
         loss_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
             f'<td><strong>{_e(sym)}</strong></td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
-            f'<td class="num">{r["qty"]}</td>'
-            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}</td>'
-            f'<td class="num">{_inr(r["val"])}</td>'
-            f'<td class="num neg">{_inr(r["pnl"], True)}</td>'
+            f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
+            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
+            f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
+            f'<td class="num neg">{_inr(r["pnl"], True)}<div class="muted">({pnl_pct:+.1f}%)</div></td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}{risk_badge}</td>'
             f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}{ai_chip}</td>'
             f'</tr>'
@@ -1420,14 +1448,18 @@ def render_stocks_page(data: dict) -> str:
                                               label=f"Kite BUY {r['topup_sh']}")
         tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
         ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
+        avg_buy = float(r.get("avg_price") or r.get("ltp") or 0.0)
+        inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
+        pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
+        rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">View Recommendation ↗</a></div>'
         micro_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
             f'<td><strong>{_e(sym)}</strong></td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
-            f'<td class="num">{r["qty"]}</td>'
-            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}</td>'
-            f'<td class="num">{_inr(r["val"])}</td>'
-            f'<td class="num pos">{_inr(r["pnl"], True)}</td>'
+            f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
+            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
+            f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
+            f'<td class="num pos">{_inr(r["pnl"], True)}<div class="muted">({pnl_pct:+.1f}%)</div></td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}</td>'
             f'<td class="sig">{_render_signal_pills(sym, r["verdict"], r["summary"])}{ai_chip}</td>'
             f'</tr>'
@@ -1452,14 +1484,18 @@ def render_stocks_page(data: dict) -> str:
         pnl_cls = "pos" if r["pnl"] >= 0 else "neg"
         tax_sub = f'<div class="muted">{_e(r["tax_lot_note"])}</div>' if r.get("tax_lot_note") else ""
         ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
+        avg_buy = float(r.get("avg_price") or r.get("ltp") or 0.0)
+        inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
+        pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
+        rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">Final Recommendation ↗</a></div>'
         core_rows.append(
             f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
             f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(r["asset"])}</div></td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
-            f'<td class="num">{r["qty"]}</td>'
-            f'<td class="num">{_inr(r["val"])}</td>'
-            f'<td class="num {pnl_cls}">{_inr(r["pnl"], True)}</td>'
-            f'<td>{_badge_for_action(act_kind, rec_txt)}{btn_html}</td>'
+            f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
+            f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
+            f'<td class="num {pnl_cls}">{_inr(r["pnl"], True)}<div class="muted">({pnl_pct:+.1f}%)</div></td>'
+            f'<td>{_badge_for_action(act_kind, rec_txt)}{btn_html}{rec_link}</td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, r["verdict"], r["summary"])}</div>{ai_chip}</td>'
             f'</tr>'
         )
@@ -1509,11 +1545,13 @@ def render_stocks_page(data: dict) -> str:
 
     <div class="toolbar">
       <div class="pill-group">
-        <button type="button" class="filter-pill active" onclick="setActionFilter('ALL', this)">All Rows</button>
-        <button type="button" class="filter-pill" onclick="setActionFilter('SELL', this)">Full SELL / HARVEST</button>
-        <button type="button" class="filter-pill" onclick="setActionFilter('TRIM', this)">PART-TRIM</button>
-        <button type="button" class="filter-pill" onclick="setActionFilter('INVEST', this)">CONSOLIDATE / INVEST</button>
-        <button type="button" class="filter-pill" onclick="setActionFilter('HOLD', this)">HOLD</button>
+        <button type="button" class="filter-pill active" data-act="ALL" onclick="setActionFilter('ALL', this)">All Rows</button>
+        <button type="button" class="filter-pill" data-act="SELL" onclick="setActionFilter('SELL', this)">SELL / Harvest</button>
+        <button type="button" class="filter-pill" data-act="TRIM" onclick="setActionFilter('TRIM', this)">TRIM</button>
+        <button type="button" class="filter-pill" data-act="INVEST" onclick="setActionFilter('INVEST', this)">BUY / Consolidate</button>
+        <button type="button" class="filter-pill" data-act="HOLD" onclick="setActionFilter('HOLD', this)">HOLD</button>
+        <a href="/opportunities?filter=BUY" class="filter-pill" style="text-decoration:none;background:#eff6ff;color:#1d4ed8;border-color:#bfdbfe">New BUY Ideas (Tab 6) ↗</a>
+        <a href="/ai-audit" class="filter-pill" style="text-decoration:none;background:#fef2f2;color:#991b1b;border-color:#fecaca">Final Exit Calls (Tab 4) ↗</a>
       </div>
       <div class="pill-group">
         <button type="button" class="filter-pill pan-pill active" onclick="setPanFilter('ALL', this)">All PANs</button>
@@ -1532,7 +1570,7 @@ def render_stocks_page(data: dict) -> str:
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals &amp; AI Gist</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty &amp; Buy / LTP</th><th>Action &amp; Execute</th><th class="num">Value &amp; Inv</th><th class="num">Profit (P&amp;L)</th><th>Verdict</th><th>Signals &amp; AI Gist</th></tr></thead>
           <tbody>{''.join(loss_rows)}</tbody>
         </table>
       </div>
@@ -1547,7 +1585,7 @@ def render_stocks_page(data: dict) -> str:
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th>Action &amp; Execute</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Verdict</th><th>Signals &amp; AI Gist</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty &amp; Buy / LTP</th><th>Action &amp; Execute</th><th class="num">Value &amp; Inv</th><th class="num">Profit (P&amp;L)</th><th>Verdict</th><th>Signals &amp; AI Gist</th></tr></thead>
           <tbody>{''.join(micro_rows)}</tbody>
         </table>
       </div>
@@ -1562,7 +1600,7 @@ def render_stocks_page(data: dict) -> str:
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Recommendation &amp; Execute</th><th>Verdict, YoY Signals &amp; AI Gist</th></tr></thead>
+          <thead><tr><th>Symbol</th><th>Tax Bucket</th><th class="num">Qty &amp; Buy / LTP</th><th class="num">Value &amp; Inv</th><th class="num">Profit (P&amp;L)</th><th>Recommendation &amp; Execute</th><th>Verdict, YoY Signals &amp; AI Gist</th></tr></thead>
           <tbody>{''.join(core_rows)}</tbody>
         </table>
       </div>
@@ -1604,6 +1642,16 @@ def render_stocks_page(data: dict) -> str:
       if (btn) btn.classList.add('active');
       applyStockFilters();
     }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const actParam = (params.get('action') || params.get('filter') || '').trim().toUpperCase();
+      if (actParam) {
+        const mapped = actParam === 'BUY' ? 'INVEST' : actParam;
+        const btn = document.querySelector(`.toolbar .filter-pill[data-act="${mapped}"]`);
+        if (btn) setActionFilter(mapped, btn);
+      }
+    });
 
     function setPanFilter(pan, btn) {
       window.__panFilter = pan;
@@ -2038,6 +2086,11 @@ def render_ai_audit_page(data: dict) -> str:
       if (qf && document.querySelector(`.toolbar .filter-pill[data-fkey="${qf}"]`)) {
         setAiFilterByKey(qf);
       }
+      const qsym = (params.get('symbol') || '').trim().toUpperCase();
+      if (qsym) {
+        const sbox = document.getElementById('ai-sym-search');
+        if (sbox) { sbox.value = qsym; applyAiFilters(); }
+      }
     });
 
     function applyAiFilters() {
@@ -2312,6 +2365,59 @@ def render_mutual_funds_page(data: dict) -> str:
         if pa.get("switch_to_index_count", 0) > 0 else ""
     )
 
+    cons_mfs = mf.get("consolidated_mfs") or []
+    mf_cnts = mf.get("mf_action_counts") or {"BUY": 0, "SELL": 0, "TRIM": 0, "HOLD": 0}
+    cons_rows_list = []
+    for c in cons_mfs:
+        fk = c["final_kind"]
+        badge_act = "INVEST" if fk == "BUY" else fk
+        pnl_cls = "pos" if c["pnl"] >= 0 else "neg"
+        vm = c.get("varsity_metrics") or {}
+        v_metrics_line = (
+            f"3Y {vm['roll_3y_med']:.1f}% · Sharpe {vm['sharpe']:.2f} · DownCap {vm['down_capture']:.0f}%"
+            if vm.get("sharpe") is not None and vm.get("down_capture") is not None and vm.get("roll_3y_med") is not None
+            else (f"Sharpe {vm['sharpe']:.2f}" if vm.get("sharpe") is not None else "Pending MF Refresh")
+        )
+        trail_line = f"Trail ~{_inr(c['annual_trail_fee'])}/yr" if c["annual_trail_fee"] > 0 else "Zero trail"
+        if c["plan_type"] == "Regular" and c["switch_units"] > 0:
+            exec_btn = (
+                f'<div class="action-btns">'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(c["name"])}, \'{c["switch_units"]:.3f}\')">Switch {c["switch_units"]:,.1f} ICICI</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(c["passive_call"])}, \'Buy Direct in Coin\')">Coin Direct</button>'
+                f'</div>'
+            )
+        elif fk == "BUY":
+            exec_btn = (
+                f'<div class="action-btns">'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(c["name"])}, \'BUY / SIP in Zerodha Coin\')">Coin BUY / SIP ↗</button>'
+                f'</div>'
+            )
+        elif fk == "SELL":
+            exec_btn = (
+                f'<div class="action-btns">'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(c["name"])}, \'{c["units"]:.3f}\')">Exit ICICI All</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(c["passive_call"])}, \'Rebuy Direct in Coin\')">Rebuy Direct</button>'
+                f'</div>'
+            )
+        else:
+            exec_btn = (
+                f'<div class="action-btns"><a href="#mf-study-details" class="btn-xs btn-copy">Study Details ↘</a></div>'
+            )
+
+        final_lbl = f"{c['final_call']} ({c['quant_score']}/100)"
+        cons_rows_list.append(
+            f'<tr class="mf-row" data-name="{_e(c["name"])}" data-kind="{_e(fk)}">'
+            f'<td><strong>{_e(c["name"])}</strong><div class="muted">{_e(c["plan_type"])} · {_e(c["broker"])} · {_e(c["strategy_layer"])}</div></td>'
+            f'<td class="num"><strong>{_inr(c["value"])}</strong><div class="muted">Inv: {_inr(c["invested"])} ({c["units"]:,.1f}u)</div><div class="muted">Buy {c["avg_nav"]:.2f} / Cur {c["cur_nav"]:.2f}</div><div class="{pnl_cls}">{_inr(c["pnl"], True)} ({c["pnl_pct"]:+.1f}%)</div></td>'
+            f'<td><div><strong>{_e(c["tax_study_call"])}</strong></div><div class="muted">{_e(trail_line)}</div></td>'
+            f'<td>{_badge_for_verdict(c["varsity_call"])}<div class="muted" style="margin-top:4px">{_e(v_metrics_line)}</div></td>'
+            f'<td class="sig">{_e(c["passive_call"])}</td>'
+            f'<td><div>{_badge_for_action(badge_act, final_lbl)}</div>'
+            f'<div class="muted" style="margin-top:4px">{_e(c["final_reason"])}</div>{exec_btn}</td>'
+            f'</tr>'
+        )
+    cons_mf_rows_html = "".join(cons_rows_list) or '<tr><td colspan="6" class="muted">No mutual fund holdings found.</td></tr>'
+
     tax_cards = "".join(
         f'<div class="alert-item"><strong>{_e(t)}:</strong> {_e(desc)}</div>'
         for t, desc in mf["tax_playbook"]
@@ -2352,59 +2458,82 @@ def render_mutual_funds_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">A1. Immediate Loss-Making Regular Switch (0 Tax + Loss Offset)</h2>
-          <p class="card-sub">Switch 100% of losing Regular units immediately and rebuy Direct in Zerodha Coin.</p>
-        </div>
+    <div class="toolbar">
+      <div class="pill-group">
+        <button type="button" class="filter-pill active" data-mfact="ALL" onclick="setMfFilter('ALL', this)">All Schemes ({len(cons_mfs)})</button>
+        <button type="button" class="filter-pill" data-mfact="BUY" onclick="setMfFilter('BUY', this)">BUY / SIP Direct ({mf_cnts.get('BUY', 0)})</button>
+        <button type="button" class="filter-pill" data-mfact="SELL" onclick="setMfFilter('SELL', this)">SELL / Exit Regular ({mf_cnts.get('SELL', 0)})</button>
+        <button type="button" class="filter-pill" data-mfact="TRIM" onclick="setMfFilter('TRIM', this)">TRIM / Part-Switch ({mf_cnts.get('TRIM', 0)})</button>
+        <button type="button" class="filter-pill" data-mfact="HOLD" onclick="setMfFilter('HOLD', this)">HOLD ({mf_cnts.get('HOLD', 0)})</button>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Fee Saved &amp; Execute</th></tr></thead>
-          <tbody>{loss_rows}</tbody>
-        </table>
+      <div>
+        <input id="mf-search" class="input-sm" type="search" placeholder="Search scheme..." oninput="applyMfFilters()">
       </div>
-    </section>
-
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">A2. Equity / Hybrid Regular → Direct Switch Plan (FIFO &gt; 12-mo units)</h2>
-          <p class="card-sub">Tax-free within Rs. {mf['ltcg_limit']:,.0f}/yr LTCG limit · Deferred to FY 2027-28: <strong>{_inr(mf['deferred_equity_val'])}</strong></p>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Scheme</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
-          <tbody>{eq_sw_rows}</tbody>
-        </table>
-      </div>
-    </section>
-
-    <div class="grid-2">
-      <section class="card">
-        <div class="card-header"><h2 class="card-title">A3. Debt Regular MFs (Slab-Taxed)</h2></div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Gain</th><th>Tax Note</th></tr></thead>
-            <tbody>{debt_rows}</tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="card-header"><h2 class="card-title">B. Direct Plan Mutual Funds</h2></div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Scheme</th><th>Class</th><th class="num">Units</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Coin</th></tr></thead>
-            <tbody>{dir_rows}</tbody>
-          </table>
-        </div>
-      </section>
     </div>
 
-    <section class="card">
+    <section id="mf-consolidated" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">A. Consolidated Mutual Fund Recommendations (All Studies Reconciled)</h2>
+          <p class="card-sub">Shows Purchase Avg NAV, Current Value, P&amp;L, and individual calls from <strong>Tax/Switch (A1+A2)</strong>, <strong>Varsity Risk (D)</strong>, and <strong>Passive Core (F)</strong> resolved into one Quantitative Score (0–100).</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Scheme &amp; Layer</th><th class="num">Situation (Buy / Cur / Profit)</th><th>Study 1: Tax / Switch</th><th>Study 2: Varsity Risk</th><th>Study 3: Passive / Fee</th><th>Consolidated Call (Score) &amp; Execute</th></tr></thead>
+          <tbody>{cons_mf_rows_html}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <details id="mf-study-details" class="card">
+      <summary style="cursor:pointer;font-weight:700">Detailed Breakdown: A1 Loss Switches · A2 FIFO Equity Switches · B Direct Funds · D Varsity Metrics</summary>
+      <div style="margin-top:16px">
+        <h3 style="margin:0 0 8px">A1. Immediate Loss-Making Regular Switch (0 Tax + Loss Offset)</h3>
+        <div class="table-wrap" style="margin-bottom:16px">
+          <table>
+            <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Fee Saved &amp; Execute</th></tr></thead>
+            <tbody>{loss_rows}</tbody>
+          </table>
+        </div>
+        <h3 style="margin:0 0 8px">A2. Equity / Hybrid Regular → Direct Switch Plan (Rs. {mf['ltcg_limit']:,.0f}/yr LTCG · Deferred: {_inr(mf['deferred_equity_val'])})</h3>
+        <div class="table-wrap" style="margin-bottom:16px">
+          <table>
+            <thead><tr><th>Scheme</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
+            <tbody>{eq_sw_rows}</tbody>
+          </table>
+        </div>
+        <div class="grid-2">
+          <div>
+            <h3 style="margin:0 0 8px">A3. Debt Regular MFs (Slab-Taxed)</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Gain</th><th>Tax Note</th></tr></thead>
+                <tbody>{debt_rows}</tbody>
+              </table>
+            </div>
+          </div>
+          <div>
+            <h3 style="margin:0 0 8px">B. Direct Plan Mutual Funds</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Scheme</th><th>Class</th><th class="num">Units</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Coin</th></tr></thead>
+                <tbody>{dir_rows}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <h3 style="margin:16px 0 8px">D. Varsity Fund Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Verdict</th></tr></thead>
+            <tbody>{varsity_rows}</tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+
+    <section id="mf-sips" class="card">
       <div class="card-header">
         <div>
           <h2 class="card-title">C. Monthly SIP Deployment ({_inr(mf['surplus'])}/month → Direct MFs)</h2>
@@ -2415,21 +2544,6 @@ def render_mutual_funds_page(data: dict) -> str:
         <table>
           <thead><tr><th>Goal</th><th>Status</th><th class="num">Suggested SIP</th><th class="num">Required SIP</th><th>Target Fund &amp; Coin Action</th></tr></thead>
           <tbody>{sip_rows}</tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <h2 class="card-title">D. Varsity Fund Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h2>
-          <p class="card-sub">Evaluated with rf = 6.5% vs UTI Nifty 50 Direct (120716). Review UNDERPERFORMER funds before adding new SIPs.</p>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Verdict</th></tr></thead>
-          <tbody>{varsity_rows}</tbody>
         </table>
       </div>
     </section>
@@ -2487,7 +2601,37 @@ def render_mutual_funds_page(data: dict) -> str:
       <div class="alert-list">{tax_cards}</div>
     </section>
     """
-    return _render_shell("Mutual Funds & Tax", "mf", mf["ref_date"], body)
+    extra_js = r"""
+    window.__mfFilter = 'ALL';
+
+    function setMfFilter(kind, btn) {
+      window.__mfFilter = kind;
+      document.querySelectorAll('.toolbar .filter-pill').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applyMfFilters();
+    }
+
+    function applyMfFilters() {
+      const q = (document.getElementById('mf-search')?.value || '').trim().toUpperCase();
+      document.querySelectorAll('tr.mf-row').forEach(row => {
+        const nm = (row.dataset.name || '').toUpperCase();
+        const k = row.dataset.kind || '';
+        const matchK = window.__mfFilter === 'ALL' || k === window.__mfFilter;
+        const matchQ = !q || nm.includes(q);
+        row.style.display = (matchK && matchQ) ? '' : 'none';
+      });
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      const params = new URLSearchParams(window.location.search);
+      const act = (params.get('action') || params.get('filter') || '').trim().toUpperCase();
+      if (act) {
+        const btn = document.querySelector(`.toolbar .filter-pill[data-mfact="${act}"]`);
+        if (btn) setMfFilter(act, btn);
+      }
+    });
+    """
+    return _render_shell("Mutual Funds & Tax", "mf", mf["ref_date"], body, extra_js=extra_js)
 
 
 def _json_script_safe(obj: object) -> str:

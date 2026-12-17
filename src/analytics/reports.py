@@ -269,12 +269,15 @@ def plan_mf_switches(
         asset_cls = str(r["asset_class"])
 
         pp = classify_mf_passive_profile(str(r["name"]), plan_type="Regular", asset_class=asset_cls)
+        invested_val = float(r.get("invested_value") or max(0.0, val - pnl))
         entry = {
             "name": r["name"],
+            "broker": str(r.get("broker") or "ICICI Direct"),
             "asset_class": asset_cls,
             "units": qty,
             "avg_nav": avg,
             "cur_nav": nav,
+            "invested": invested_val,
             "value": val,
             "pnl": pnl,
             "annual_trail_fee": val * 0.009,
@@ -350,14 +353,19 @@ def plan_mf_switches(
 
     direct_list = []
     for _, r in direct.iterrows():
+        val_d = float(r["current_value"])
+        pnl_d = float(r["unrealized_pnl"])
+        inv_d = float(r.get("invested_value") or max(0.0, val_d - pnl_d))
         direct_list.append({
             "name": r["name"],
+            "broker": str(r.get("broker") or "Zerodha"),
             "asset_class": r["asset_class"],
             "units": float(r["qty"]),
             "avg_nav": float(r["avg_price"]),
             "cur_nav": float(r["current_price"]),
-            "value": float(r["current_value"]),
-            "pnl": float(r["unrealized_pnl"]),
+            "invested": inv_d,
+            "value": val_d,
+            "pnl": pnl_d,
         })
 
     return {
@@ -388,6 +396,9 @@ def _classify_micro_stocks(
         qty = int(round(float(r["qty"])))
         val = float(r["val"])
         pnl = float(r["pnl"])
+        invested = float(r.get("invested") or max(0.0, val - pnl))
+        avg_price = (invested / qty) if qty > 0 and invested > 0 else float(r["ltp"])
+        pnl_pct = (pnl / invested * 100.0) if invested > 0 else 0.0
         broker = r["broker"]
         is_loss = pnl < 0
         fund = fund_map.get(sym)
@@ -414,9 +425,12 @@ def _classify_micro_stocks(
                 "bucket": get_tax_bucket(broker, profile),
                 "qty": qty,
                 "sell_qty": sell_qty,
+                "avg_price": round(avg_price, 2),
+                "invested": round(invested, 0),
                 "ltp": float(r["ltp"]),
                 "val": val,
                 "pnl": pnl,
+                "pnl_pct": round(pnl_pct, 1),
                 "est_loss_booked": pnl * (sell_qty / qty) if qty > 0 else 0.0,
                 "verdict": verdict,
                 "summary": sig["summary"],
@@ -433,9 +447,12 @@ def _classify_micro_stocks(
                 "bucket": get_tax_bucket(broker, profile),
                 "qty": qty,
                 "sell_qty": sell_qty,
+                "avg_price": round(avg_price, 2),
+                "invested": round(invested, 0),
                 "ltp": float(r["ltp"]),
                 "val": val,
                 "pnl": pnl,
+                "pnl_pct": round(pnl_pct, 1),
                 "verdict": verdict,
                 "summary": sig["summary"],
                 "score": score,
@@ -515,6 +532,7 @@ def build_stocks_data(
     per_acct = eq.groupby(["symbol", "broker"]).agg(
         qty=("qty", "sum"),
         ltp=("current_price", "first"),
+        invested=("invested_value", "sum"),
         val=("current_value", "sum"),
         pnl=("unrealized_pnl", "sum"),
         asset=("asset_class", "first"),
@@ -644,6 +662,9 @@ def build_stocks_data(
         ltp = float(r["ltp"])
         val = float(r["val"])
         pnl = float(r["pnl"])
+        invested = float(r.get("invested") or max(0.0, val - pnl))
+        avg_price = (invested / qty) if qty > 0 and invested > 0 else ltp
+        pnl_pct = (pnl / invested * 100.0) if invested > 0 else 0.0
         fund = fund_map.get(sym)
         sell_qty = 0
         sell_amt = 0.0
@@ -702,9 +723,12 @@ def build_stocks_data(
             "b_short": b_short,
             "asset": r["asset"],
             "qty": qty,
+            "avg_price": round(avg_price, 2),
+            "invested": round(invested, 0),
             "ltp": ltp,
             "val": val,
             "pnl": pnl,
+            "pnl_pct": round(pnl_pct, 1),
             "rec": rec,
             "verdict": verdict,
             "summary": summary,
@@ -1226,6 +1250,178 @@ def build_mutual_funds_data(
         "switch_to_index_names": [x["name"] for x in switch_to_index_candidates],
     }
 
+    # Build Consolidated Quantitative Mutual Fund Table (resolves A1 / A2 / Varsity / Passive conflicts)
+    varsity_by_name = {m["name"].strip().upper(): m for m in varsity_rows}
+    tax_by_name: dict[str, dict] = {}
+    for x in mf_plan["loss_exits"]:
+        tax_by_name[str(x["name"]).strip().upper()] = {**x, "_tax_grp": "LOSS_EXIT"}
+    for x in mf_plan["equity_switches"]:
+        tax_by_name[str(x["name"]).strip().upper()] = {**x, "_tax_grp": "EQUITY_SWITCH"}
+    for x in mf_plan["debt_regular"]:
+        tax_by_name[str(x["name"]).strip().upper()] = {**x, "_tax_grp": "DEBT_REG"}
+
+    consolidated_mfs: list[dict] = []
+    if not holdings.empty:
+        mf_df_all = holdings[holdings.apply(is_mutual_fund_row, axis=1)].copy()
+        for _, r in mf_df_all.sort_values(["plan_type", "current_value"], ascending=[False, False]).iterrows():
+            name = str(r["name"])
+            n_key = name.strip().upper()
+            plan_type = str(r.get("plan_type") or "Regular")
+            asset_cls = str(r.get("asset_class") or "Equity MF")
+            broker = str(r.get("broker") or ("Zerodha" if plan_type == "Direct" else "ICICI Direct"))
+            units = float(r.get("qty") or 0.0)
+            avg_nav = float(r.get("avg_price") or 0.0)
+            cur_nav = float(r.get("current_price") or 0.0)
+            val = float(r.get("current_value") or 0.0)
+            pnl = float(r.get("unrealized_pnl") or 0.0)
+            invested = float(r.get("invested_value") or max(0.0, val - pnl))
+            pnl_pct = round((pnl / invested * 100.0), 1) if invested > 0 else 0.0
+
+            vm = varsity_by_name.get(n_key) or {}
+            tm = tax_by_name.get(n_key) or {}
+            pp = classify_mf_passive_profile(name, plan_type=plan_type, asset_class=asset_cls, alpha_3y=vm.get("alpha_3y"))
+
+            # Study 1: Tax / Switch Study
+            sw_units = float(tm.get("switch_units") or 0.0)
+            sw_val = float(tm.get("switch_value") or 0.0)
+            tax_grp = tm.get("_tax_grp", "")
+            if tax_grp == "LOSS_EXIT":
+                tax_study_call = f"SELL ALL {units:,.1f}u (0 Tax Loss Offset)"
+            elif tax_grp == "EQUITY_SWITCH":
+                if sw_units > 0 and tm.get("status") == "FULL SWITCH NOW":
+                    tax_study_call = f"FULL SWITCH {sw_units:,.1f}u (Tax-Free LTCG)"
+                elif sw_units > 0:
+                    tax_study_call = f"PART SWITCH {sw_units:,.1f}u (Use LTCG Room)"
+                else:
+                    tax_study_call = "DEFER SWITCH TO NEXT FY (LTCG Full)"
+            elif tax_grp == "DEBT_REG":
+                tax_study_call = f"SLAB-TAXED ({int(inv.get('tax_slab_pct', 30))}%) ON EXIT"
+            else:
+                tax_study_call = "DIRECT PLAN (0% Trail Fee)"
+
+            # Study 2: Varsity Study
+            v_verdict = str(vm.get("verdict") or "N/A (Refresh MFs)")
+            sh = vm.get("sharpe")
+            so = vm.get("sortino")
+            dc = vm.get("down_capture")
+            r3 = vm.get("roll_3y_med")
+
+            # Quantitative 0-100 MF Score
+            q_pts = 0
+            q_avail = 0
+            if sh is not None:
+                q_avail += 15
+                q_pts += 15 if sh >= 0.8 else (10 if sh >= 0.5 else (5 if sh >= 0.3 else 0))
+            if so is not None:
+                q_avail += 15
+                q_pts += 15 if so >= 1.1 else (10 if so >= 0.7 else (4 if so >= 0.4 else 0))
+            if dc is not None:
+                q_avail += 10
+                q_pts += 10 if dc <= 90 else (6 if dc <= 102 else 2)
+            if r3 is not None:
+                q_avail += 10
+                q_pts += 10 if r3 >= 14 else (7 if r3 >= 11 else (3 if r3 >= 7 else 0))
+            # Cost & Structure (30)
+            q_avail += 30
+            if plan_type == "Direct":
+                q_pts += 30
+            elif tax_grp == "LOSS_EXIT" or sw_units > 0:
+                q_pts += 12
+            else:
+                q_pts += 6
+            # Strategy / Passive Fit (20)
+            q_avail += 20
+            if pp["is_passive"] and plan_type == "Direct":
+                q_pts += 20
+            elif pp["is_thematic"]:
+                q_pts += 8
+            elif pp["is_large_cap"] and plan_type == "Regular":
+                q_pts += 6
+            else:
+                q_pts += 16
+            mf_score = int(round((q_pts / q_avail) * 100.0)) if q_avail > 0 else 50
+
+            # Single Consolidated Action (reconciles A1 + A2 + Varsity + Passive)
+            is_under = "UNDERPERFORMER" in v_verdict or "LAGGARD" in v_verdict
+            if plan_type == "Regular" and tax_grp == "LOSS_EXIT":
+                final_kind = "SELL"
+                final_call = f"SELL REGULAR ALL → {pp['switch_target'].split('—')[0].strip()}"
+                final_reason = "Loss exit creates 0-tax loss offset & stops 0.9%/yr Regular commission + FoF drag."
+            elif plan_type == "Regular" and sw_units > 0:
+                if tm.get("status") == "FULL SWITCH NOW":
+                    final_kind = "SELL"
+                    final_call = f"SWITCH ALL {sw_units:,.1f}u → DIRECT"
+                else:
+                    final_kind = "TRIM"
+                    final_call = f"PART-SWITCH {sw_units:,.1f}u → DIRECT"
+                final_reason = f"Resolves Varsity ({v_verdict}) vs Tax Study: switch {sw_units:,.1f}u tax-free now into {pp['switch_target']}."
+            elif plan_type == "Regular" and tax_grp == "DEBT_REG":
+                final_kind = "HOLD"
+                final_call = "HOLD DEBT REGULAR (Check Arbitrage Shift)"
+                final_reason = f"Slab-taxed ({int(inv.get('tax_slab_pct', 30))}%) on redemption; keep unless moving emergency/tax-free."
+            elif plan_type == "Regular":
+                if is_under or pp["is_thematic"] or pp["is_large_cap"]:
+                    final_kind = "TRIM"
+                    final_call = "STOP SIP · SWITCH IN APR 1 LTCG"
+                    final_reason = f"Varsity/Passive flags fee or theme risk, but LTCG budget is full — stop SIPs now & switch tax-free next FY to {pp['switch_target']}."
+                else:
+                    final_kind = "HOLD"
+                    final_call = "HOLD THIS FY · SWITCH NEXT FY"
+                    final_reason = f"Varsity is {v_verdict}; LTCG room is full this FY — retain until Apr 1 reset, then switch tax-free to Direct."
+            else:
+                # Direct plan
+                if is_under:
+                    final_kind = "TRIM"
+                    final_call = "STOP SIP / TRIM → REPLACE DIRECT"
+                    final_reason = f"Varsity flags {v_verdict} (Sharpe {sh if sh is not None else '-'}, DownCap {dc if dc is not None else '-'}%). Redirect future SIPs to Outperformer / Nifty 500 Direct."
+                elif pp["is_large_cap"] and vm.get("alpha_3y") is not None and vm["alpha_3y"] < 0:
+                    final_kind = "HOLD"
+                    final_call = "HOLD UNITS · SHIFT NEW SIP TO INDEX"
+                    final_reason = f"Zero trail cost on existing units, but 3Y alpha ({vm['alpha_3y']:+.1f}%) trails Nifty 50 — route new SIPs to Nifty 50 Direct."
+                elif "OUTPERFORMER" in v_verdict or "STEADY" in v_verdict or pp["is_passive"] or mf_score >= 78:
+                    final_kind = "BUY"
+                    final_call = "BUY / CONTINUE SIP (DIRECT)"
+                    final_reason = f"Zero trail commission + strong risk-adjusted/passive score ({mf_score}/100)."
+                else:
+                    final_kind = "HOLD"
+                    final_call = "HOLD DIRECT (IN-LINE)"
+                    final_reason = f"Zero trail cost & {v_verdict} metrics ({mf_score}/100)."
+
+            consolidated_mfs.append({
+                "name": name,
+                "broker": broker,
+                "plan_type": plan_type,
+                "asset_class": asset_cls,
+                "units": units,
+                "avg_nav": round(avg_nav, 3),
+                "cur_nav": round(cur_nav, 3),
+                "invested": round(invested, 0),
+                "value": round(val, 0),
+                "pnl": round(pnl, 0),
+                "pnl_pct": pnl_pct,
+                "annual_trail_fee": round(val * 0.009, 0) if plan_type == "Regular" else 0.0,
+                "switch_units": sw_units,
+                "switch_value": round(sw_val, 0),
+                "tax_study_call": tax_study_call,
+                "varsity_call": v_verdict,
+                "varsity_metrics": vm,
+                "strategy_layer": pp["strategy_layer"],
+                "passive_call": pp["switch_target"],
+                "quant_score": mf_score,
+                "final_kind": final_kind,
+                "final_call": final_call,
+                "final_reason": final_reason,
+            })
+
+    mf_kind_rank = {"SELL": 0, "TRIM": 1, "BUY": 2, "HOLD": 3}
+    consolidated_mfs.sort(key=lambda x: (mf_kind_rank.get(x["final_kind"], 9), -x["value"]))
+    mf_action_counts = {
+        "BUY": sum(1 for x in consolidated_mfs if x["final_kind"] == "BUY"),
+        "SELL": sum(1 for x in consolidated_mfs if x["final_kind"] == "SELL"),
+        "TRIM": sum(1 for x in consolidated_mfs if x["final_kind"] == "TRIM"),
+        "HOLD": sum(1 for x in consolidated_mfs if x["final_kind"] == "HOLD"),
+    }
+
     inv_tmp = profile.get("investor", {})
     sp_tmp = profile.get("spouse", {})
     fd_tot_tmp = float(fds["principal"].sum()) if fds is not None and not fds.empty else 0.0
@@ -1263,6 +1459,8 @@ def build_mutual_funds_data(
         "unallocated": unallocated,
         "varsity_rows": varsity_rows,
         "passive_audit": passive_audit,
+        "consolidated_mfs": consolidated_mfs,
+        "mf_action_counts": mf_action_counts,
         "fd_vs_mf": fd_vs_mf,
         "tax_buckets_banner": _format_tax_buckets_banner(brokers_present, profile),
         "tax_playbook_heading": tax_playbook_heading,
