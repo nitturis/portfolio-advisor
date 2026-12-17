@@ -17,6 +17,7 @@ from src.analytics.engine import (
     _build_idle_liquidity_alerts,
     _build_rebalance_window_alerts,
     _upcoming_purchases,
+    analyze_fd_vs_mf,
     compute_age,
 )
 from src.ingest.fundamentals import assess_stock_signal
@@ -849,6 +850,7 @@ def build_stocks_data(
     )
 
     brokers_present = sorted(holdings["broker"].astype(str).unique())
+
     return {
         "ref_date": str(ref_date),
         "empty": False,
@@ -1098,6 +1100,7 @@ def build_mutual_funds_data(
     mf_analytics: dict[str, dict] | None = None,
     ledger_stats: dict | None = None,
     etf_liquidity: dict[str, dict] | None = None,
+    fds: pd.DataFrame | None = None,
 ) -> dict:
     """Compute structured Mutual Funds switch plan, SIP allocation, Varsity audit, and tax playbook."""
     mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
@@ -1223,6 +1226,18 @@ def build_mutual_funds_data(
         "switch_to_index_names": [x["name"] for x in switch_to_index_candidates],
     }
 
+    inv_tmp = profile.get("investor", {})
+    sp_tmp = profile.get("spouse", {})
+    fd_tot_tmp = float(fds["principal"].sum()) if fds is not None and not fds.empty else 0.0
+    cash_tot_tmp = float(inv_tmp.get("liquid_cash_and_savings", 0) or 0) + float(sp_tmp.get("liquid_cash_and_savings", 0) or 0) + fd_tot_tmp
+    fd_vs_mf = analyze_fd_vs_mf(
+        fds,
+        profile,
+        ref_date,
+        cash_total=cash_tot_tmp,
+        emergency_min=float(inv_tmp.get("min_emergency_buffer", 1000000) or 0),
+    )
+
     return {
         "ref_date": str(ref_date),
         "surplus": surplus,
@@ -1248,6 +1263,7 @@ def build_mutual_funds_data(
         "unallocated": unallocated,
         "varsity_rows": varsity_rows,
         "passive_audit": passive_audit,
+        "fd_vs_mf": fd_vs_mf,
         "tax_buckets_banner": _format_tax_buckets_banner(brokers_present, profile),
         "tax_playbook_heading": tax_playbook_heading,
         "tax_playbook": tax_playbook,
@@ -1680,6 +1696,7 @@ def build_summary_data(
         "yearly_summary": yearly_summary,
         "ledger_summary": ledger_summary,
         "other_investments_rows": oi_sum["rows"],
+        "fd_vs_mf": analyze_fd_vs_mf(fds, profile, ref_date, cash_total=cash_total, emergency_min=emergency_min),
         "fds_rows": [
             {
                 "fd_id": str(r.get("fd_id", "")),

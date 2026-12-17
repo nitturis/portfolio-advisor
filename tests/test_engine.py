@@ -222,6 +222,30 @@ class EngineSpecAlignmentTests(unittest.TestCase):
         mar_report = build_guidance_report(pd.DataFrame(), pd.DataFrame(), profile, {}, date(2027, 3, 20))
         self.assertNotIn("ANNUAL REBALANCE WINDOW (FEB 1 - MAR 15)", mar_report)
 
+    def test_analyze_fd_vs_mf_compares_post_tax_yields_and_pan_slabs(self):
+        from src.analytics.engine import analyze_fd_vs_mf
+
+        profile = _base_profile(tax_slab_pct=30)
+        profile["spouse"] = {"tax_slab_pct": 0}
+        profile["liabilities"] = [{"lender": "HDFC Home Loan", "interest_rate_pct": 8.5}]
+        fds = pd.DataFrame([
+            {"fd_id": "FD1", "holder": "Self", "bank": "HDFC", "principal": 1000000.0, "interest_rate": 7.1, "maturity_date": pd.Timestamp("2027-01-10"), "auto_renew": "No", "purpose": "Emergency Buffer"},
+            {"fd_id": "FD2", "holder": "Self", "bank": "ICICI", "principal": 1800000.0, "interest_rate": 7.0, "maturity_date": pd.Timestamp("2027-03-15"), "auto_renew": "No", "purpose": "Home Loan Prepayment Pool"},
+            {"fd_id": "FD3", "holder": "Self", "bank": "SBI", "principal": 500000.0, "interest_rate": 6.85, "maturity_date": pd.Timestamp("2027-06-20"), "auto_renew": "Yes", "purpose": "Child College Reserve"},
+            {"fd_id": "FD4", "holder": "Spouse", "bank": "SBI", "principal": 400000.0, "interest_rate": 7.1, "maturity_date": pd.Timestamp("2027-07-01"), "auto_renew": "No", "purpose": "Reserve"},
+        ])
+        res = analyze_fd_vs_mf(fds, profile, date(2026, 12, 17), cash_total=3700000.0, emergency_min=1000000.0)
+        by_id = {r["fd_id"]: r for r in res["rows"]}
+        self.assertEqual(by_id["FD1"]["rec_kind"], "KEEP_SPLIT")
+        self.assertAlmostEqual(by_id["FD1"]["post_tax_pct"], 4.97, places=2)
+        self.assertEqual(by_id["FD2"]["rec_kind"], "PREPAY")
+        self.assertIn("PREPAY", by_id["FD2"]["recommendation"])
+        self.assertEqual(by_id["FD3"]["rec_kind"], "SHIFT")
+        self.assertIn("Disable Auto-Renew", by_id["FD3"]["rationale"])
+        self.assertEqual(by_id["FD4"]["rec_kind"], "KEEP")
+        self.assertAlmostEqual(by_id["FD4"]["post_tax_pct"], 7.1, places=2)
+        self.assertEqual(res["shift_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

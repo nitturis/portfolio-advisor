@@ -120,6 +120,170 @@ def _build_fd_maturity_alerts(
     return alerts
 
 
+def analyze_fd_vs_mf(
+    fds: pd.DataFrame | None,
+    profile: dict,
+    ref_date: date,
+    cash_total: float = 0.0,
+    emergency_min: float = 0.0,
+    arb_gross_pct: float = 7.00,
+) -> dict:
+    """Compare each Fixed Deposit's post-tax yield vs. Direct Arbitrage MF & active loan prepayment."""
+    inv = profile.get("investor", {})
+    spouse = profile.get("spouse", {})
+    self_slab = float(inv.get("tax_slab_pct", 30))
+    has_spouse = bool(spouse and (spouse.get("tax_slab_pct") is not None))
+    spouse_slab = float(spouse.get("tax_slab_pct", 0)) if has_spouse else None
+    liabilities = profile.get("liabilities", []) or []
+    top_loan = (
+        max(liabilities, key=lambda l: float(l.get("interest_rate_pct", 0) or 0))
+        if liabilities else None
+    )
+    top_loan_rate = float((top_loan or {}).get("interest_rate_pct", 0) or 0)
+    top_loan_name = str((top_loan or {}).get("lender", "") or "Active Loan")
+
+    arb_post_tax_after_ltcg = round(arb_gross_pct * (1.0 - 0.125), 2)  # 12.5% equity LTCG > 12m
+    arb_post_tax_exempt = round(arb_gross_pct, 2)  # 0% within Rs. 1.25L annual equity LTCG
+
+    if fds is None or fds.empty:
+        return {
+            "arb_gross_pct": arb_gross_pct,
+            "arb_post_tax_ltcg_pct": arb_post_tax_after_ltcg,
+            "arb_post_tax_exempt_pct": arb_post_tax_exempt,
+            "self_slab_pct": self_slab,
+            "spouse_slab_pct": spouse_slab,
+            "top_loan_name": top_loan_name if top_loan else "",
+            "top_loan_rate": top_loan_rate,
+            "total_principal": 0.0,
+            "weighted_gross_pct": 0.0,
+            "weighted_post_tax_pct": 0.0,
+            "total_extra_conservative_rs": 0.0,
+            "total_extra_exempt_rs": 0.0,
+            "shift_count": 0,
+            "rows": [],
+        }
+
+    rows: list[dict] = []
+    tot_principal = 0.0
+    weighted_gross_sum = 0.0
+    weighted_post_sum = 0.0
+    tot_extra_cons = 0.0
+    tot_extra_exempt = 0.0
+    shift_count = 0
+
+    for _, r in fds.iterrows():
+        principal = float(r.get("principal") or 0.0)
+        gross_pct = float(r.get("interest_rate") or 0.0)
+        holder = str(r.get("holder") or "Self").strip() or "Self"
+        purpose = str(r.get("purpose") or "").strip()
+        auto_renew = str(r.get("auto_renew") or "").strip()
+        mat_dt = r["maturity_date"].date() if pd.notna(r.get("maturity_date")) else None
+        days_left = (mat_dt - ref_date).days if mat_dt else None
+
+        is_spouse_holder = spouse_slab is not None and holder.lower().startswith(("spouse", "wife"))
+        eff_slab = float(spouse_slab) if is_spouse_holder else self_slab
+        fd_post_pct = round(gross_pct * (1.0 - eff_slab / 100.0), 2)
+
+        diff_cons = round(arb_post_tax_after_ltcg - fd_post_pct, 2)
+        diff_exempt = round(arb_post_tax_exempt - fd_post_pct, 2)
+        extra_cons_rs = round(principal * max(0.0, diff_cons) / 100.0, 0)
+        extra_exempt_rs = round(principal * max(0.0, diff_exempt) / 100.0, 0)
+
+        p_lower = purpose.lower()
+        is_emergency = "emergency" in p_lower or (cash_total <= emergency_min)
+        is_loan_pool = ("loan" in p_lower or "prepay" in p_lower) and top_loan is not None and top_loan_rate > 7.5
+
+        if is_loan_pool:
+            rec_kind = "PREPAY"
+            recommendation = f"PREPAY {top_loan_name} ({top_loan_rate:.2f}%)"
+            rationale = (
+                f"FD earns {fd_post_pct:.2f}% post-tax vs {top_loan_rate:.2f}% guaranteed loan saving "
+                f"(+Rs. {round(principal * max(0.0, top_loan_rate - fd_post_pct) / 100.0):,.0f}/yr)."
+            )
+            shift_count += 1
+        elif eff_slab <= 10.0 and gross_pct >= 6.5:
+            rec_kind = "KEEP"
+            recommendation = "KEEP FD (Low-Slab PAN Advantage)"
+            rationale = (
+                f"{holder} at {eff_slab:.0f}% slab nets {fd_post_pct:.2f}% with 0 market/T+1 delay "
+                f"(beats taxed Arbitrage {arb_post_tax_after_ltcg:.2f}%)."
+            )
+        elif is_emergency:
+            rec_kind = "KEEP_SPLIT" if diff_cons > 0.5 else "KEEP"
+            if diff_cons > 0.5:
+                recommendation = "KEEP EMERGENCY (Instant FD / Liquid MF)"
+                rationale = (
+                    f"Core emergency reserve; keep instant liquidity. Any excess earns "
+                    f"+{diff_cons:.2f}% to +{diff_exempt:.2f}%/yr in Direct Arbitrage MF."
+                )
+            else:
+                recommendation = "KEEP EMERGENCY FD"
+                rationale = "Matches post-tax cash return cleanly."
+        elif diff_cons > 0.5:
+            rec_kind = "SHIFT"
+            if spouse_slab is not None and spouse_slab <= 10.0 and not is_spouse_holder:
+                recommendation = "SHIFT ON MATURITY → Direct Arbitrage MF (or Spouse 0% PAN FD)"
+            else:
+                recommendation = "SHIFT ON MATURITY → Direct Arbitrage MF"
+            ar_warn = " Disable Auto-Renew." if auto_renew.lower().startswith("y") else ""
+            rationale = (
+                f"FD nets {fd_post_pct:.2f}% at {eff_slab:.0f}% slab vs Direct Arbitrage "
+                f"{arb_post_tax_after_ltcg:.2f}%–{arb_post_tax_exempt:.2f}% (+Rs. {extra_cons_rs:,.0f} to "
+                f"+Rs. {extra_exempt_rs:,.0f}/yr).{ar_warn}"
+            )
+            shift_count += 1
+        else:
+            rec_kind = "KEEP"
+            recommendation = "HOLD TO MATURITY / COMPARE DIRECT DEBT MF"
+            rationale = f"Post-tax spread ({diff_cons:+.2f}%) is minor; wait for maturity."
+
+        tot_principal += principal
+        weighted_gross_sum += principal * gross_pct
+        weighted_post_sum += principal * fd_post_pct
+        if rec_kind in ("SHIFT", "PREPAY"):
+            tot_extra_cons += extra_cons_rs
+            tot_extra_exempt += extra_exempt_rs
+
+        rows.append({
+            "fd_id": str(r.get("fd_id") or ""),
+            "holder": holder,
+            "bank": str(r.get("bank") or ""),
+            "principal": principal,
+            "gross_pct": round(gross_pct, 2),
+            "eff_slab_pct": eff_slab,
+            "post_tax_pct": fd_post_pct,
+            "arb_ltcg_pct": arb_post_tax_after_ltcg,
+            "arb_exempt_pct": arb_post_tax_exempt,
+            "extra_cons_rs": extra_cons_rs,
+            "extra_exempt_rs": extra_exempt_rs,
+            "maturity_date": mat_dt.isoformat() if mat_dt else "",
+            "days_left": days_left,
+            "auto_renew": auto_renew,
+            "purpose": purpose,
+            "rec_kind": rec_kind,
+            "recommendation": recommendation,
+            "rationale": rationale,
+        })
+
+    rows.sort(key=lambda x: (x["days_left"] if x["days_left"] is not None else 99999, -x["principal"]))
+    return {
+        "arb_gross_pct": arb_gross_pct,
+        "arb_post_tax_ltcg_pct": arb_post_tax_after_ltcg,
+        "arb_post_tax_exempt_pct": arb_post_tax_exempt,
+        "self_slab_pct": self_slab,
+        "spouse_slab_pct": spouse_slab,
+        "top_loan_name": top_loan_name if top_loan else "",
+        "top_loan_rate": top_loan_rate,
+        "total_principal": round(tot_principal, 0),
+        "weighted_gross_pct": round(weighted_gross_sum / tot_principal, 2) if tot_principal > 0 else 0.0,
+        "weighted_post_tax_pct": round(weighted_post_sum / tot_principal, 2) if tot_principal > 0 else 0.0,
+        "total_extra_conservative_rs": round(tot_extra_cons, 0),
+        "total_extra_exempt_rs": round(tot_extra_exempt, 0),
+        "shift_count": shift_count,
+        "rows": rows,
+    }
+
+
 def _build_idle_liquidity_alerts(
     cash_total: float,
     emergency_min: float,

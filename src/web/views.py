@@ -1039,12 +1039,24 @@ def render_overview_page(data: dict) -> str:
             f'</div>'
         )
 
-    fd_rows_html = "".join(
-        f'<tr><td><strong>{_e(r["fd_id"])}</strong></td><td>{_e(r["holder"])}</td><td>FD ({_e(r["bank"])})</td>'
-        f'<td class="num">{_inr(r["principal"])}</td><td class="num">{r["interest_rate"]:.2f}%</td>'
-        f'<td>{_e(r["maturity_date"])}</td><td class="muted">{_e(r["purpose"])}</td></tr>'
-        for r in s.get("fds_rows", [])
-    )
+    fd_cmp = s.get("fd_vs_mf") or {}
+    fd_cmp_by_id = {x["fd_id"]: x for x in (fd_cmp.get("rows") or [])}
+    fd_rows_list = []
+    for r in s.get("fds_rows", []):
+        fc = fd_cmp_by_id.get(r["fd_id"], {})
+        post_pct = fc.get("post_tax_pct")
+        rec_txt = fc.get("recommendation") or r["purpose"]
+        rec_kind = fc.get("rec_kind", "KEEP")
+        badge_act = "SELL" if rec_kind in ("PREPAY", "SHIFT") else "HOLD"
+        net_html = f'<div class="muted">Net {post_pct:.2f}%</div>' if post_pct is not None else ""
+        fd_rows_list.append(
+            f'<tr><td><strong>{_e(r["fd_id"])}</strong></td><td>{_e(r["holder"])}</td><td>FD ({_e(r["bank"])})</td>'
+            f'<td class="num">{_inr(r["principal"])}</td>'
+            f'<td class="num">{r["interest_rate"]:.2f}%{net_html}</td>'
+            f'<td>{_e(r["maturity_date"])}</td>'
+            f'<td>{_badge_for_action(badge_act, rec_txt)}<div class="muted">{_e(fc.get("rationale") or r["purpose"])}</div></td></tr>'
+        )
+    fd_rows_html = "".join(fd_rows_list)
     oi_rows_html = "".join(
         f'<tr><td><strong>{_e(r["investment_id"] or r["category"])}</strong></td><td>{_e(r["holder"])}</td>'
         f'<td>{_e(r["category"])} · {_e(r["name"])}</td>'
@@ -2266,6 +2278,35 @@ def render_mutual_funds_page(data: dict) -> str:
         )
     etf_rows_html = "".join(etf_rows_list) or '<tr><td colspan="7" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
 
+    fd_cmp = mf.get("fd_vs_mf") or {}
+    fd_cmp_rows_list = []
+    for fr in (fd_cmp.get("rows") or []):
+        rec_kind = fr.get("rec_kind", "KEEP")
+        badge_act = "INVEST" if rec_kind == "SHIFT" else ("SELL" if rec_kind == "PREPAY" else "HOLD")
+        dl = fr.get("days_left")
+        mat_str = f"{fr['maturity_date']} ({dl}d)" if dl is not None and fr.get("maturity_date") else (fr.get("maturity_date") or "-")
+        extra_str = (
+            f"+{_inr(fr['extra_cons_rs'])}/yr (to +{_inr(fr['extra_exempt_rs'])})"
+            if fr.get("extra_cons_rs", 0) > 0 else "-"
+        )
+        coin_note = json.dumps(f"Shift {fr['fd_id']} on maturity")
+        coin_btn = (
+            f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
+            f'onclick="executeCoinAction(\'Direct Arbitrage MF\', {_e(coin_note)})">Open Arbitrage in Coin ↗</button></div>'
+            if rec_kind in ("SHIFT", "KEEP_SPLIT") else ""
+        )
+        fd_cmp_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(fr["fd_id"])}</strong> · {_e(fr["bank"])}<div class="muted">{_e(fr["holder"])} ({fr["eff_slab_pct"]:.0f}% slab) · {_e(fr["purpose"] or "General")}</div></td>'
+            f'<td class="num">{_inr(fr["principal"])}</td>'
+            f'<td class="num">{fr["gross_pct"]:.2f}%<div class="muted">Post-tax: <strong>{fr["post_tax_pct"]:.2f}%</strong></div></td>'
+            f'<td class="num pos">{fr["arb_ltcg_pct"]:.2f}% – {fr["arb_exempt_pct"]:.2f}%<div class="muted">{_e(extra_str)}</div></td>'
+            f'<td>{_e(mat_str)}<div class="muted">Auto-renew: {_e(fr.get("auto_renew") or "-")}</div></td>'
+            f'<td>{_badge_for_action(badge_act, fr["recommendation"])}<div class="muted">{_e(fr["rationale"])}</div>{coin_btn}</td>'
+            f'</tr>'
+        )
+    fd_cmp_rows_html = "".join(fd_cmp_rows_list) or '<tr><td colspan="6" class="muted">No Fixed Deposits loaded in data/inbox/fixed_deposits.csv.</td></tr>'
+
     passive_switch_alert = (
         f'<div class="alert-item alert-warn" style="margin-bottom:12px"><strong>Passive Upgrade Opportunity ({pa.get("switch_to_index_count", 0)} funds):</strong> Move Regular Large-Cap / Gold-Silver FoF / Thematic holdings into low-TER Direct Index (`Nifty 50` / `Nifty 500`) or Direct Gold/Silver ETFs (`GOLDBEES` / `SILVERBEES`) as LTCG room opens.</div>'
         if pa.get("switch_to_index_count", 0) > 0 else ""
@@ -2417,6 +2458,27 @@ def render_mutual_funds_page(data: dict) -> str:
         <div class="alert-item"><strong>1. Large-Cap = Passive Core:</strong> Prefer low-TER Direct Nifty 50 / Nifty 100 / Nifty 500 Index Funds over Regular or high-fee active Large-Cap funds.</div>
         <div class="alert-item"><strong>2. Check Tracking Difference &amp; Tracking Error:</strong> Diff / TE columns above measure annualized return gap vs. Nifty 50 Direct and daily replication consistency.</div>
         <div class="alert-item"><strong>3. ETF vs. FoF:</strong> Since you already hold a Zerodha demat, buy ETFs directly with Limit orders near iNAV and spread &le; 0.50% rather than Regular Gold/Silver FoFs.</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">G. Fixed Deposit vs. Mutual Fund Post-Tax Yield &amp; Maturity Plan</h2>
+          <p class="page-sub">Compares each FD (taxed yearly at holder slab) vs. Direct Arbitrage MF (~{fd_cmp.get('arb_gross_pct', 7.0):.1f}% gross → {fd_cmp.get('arb_post_tax_ltcg_pct', 6.13):.2f}% after 12.5% LTCG / {fd_cmp.get('arb_post_tax_exempt_pct', 7.0):.2f}% within Rs. 1.25L exempt LTCG) &amp; active high-rate loans.</p>
+        </div>
+      </div>
+      <section class="kpi-grid" style="margin-bottom:14px">
+        <div class="kpi-card"><div class="kpi-label">Total Fixed Deposits</div><div class="kpi-val">{_inr(fd_cmp.get('total_principal', 0))}</div><div class="kpi-note">Weighted gross {fd_cmp.get('weighted_gross_pct', 0):.2f}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">Weighted FD Post-Tax</div><div class="kpi-val">{fd_cmp.get('weighted_post_tax_pct', 0):.2f}%</div><div class="kpi-note">Self {fd_cmp.get('self_slab_pct', 30):.0f}% slab{f" · Spouse {fd_cmp['spouse_slab_pct']:.0f}%" if fd_cmp.get('spouse_slab_pct') is not None else ""}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Post-Tax Gain vs. FD</div><div class="kpi-val pos">+{_inr(fd_cmp.get('total_extra_conservative_rs', 0))}/yr</div><div class="kpi-note">Up to +{_inr(fd_cmp.get('total_extra_exempt_rs', 0))}/yr within Rs. 1.25L LTCG</div></div>
+        <div class="kpi-card"><div class="kpi-label">Actionable FDs</div><div class="kpi-val">{fd_cmp.get('shift_count', 0)}</div><div class="kpi-note">Shift to Arbitrage MF / Prepay Loan at maturity</div></div>
+      </section>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>FD &amp; Holder</th><th class="num">Principal</th><th class="num">FD Gross / Net</th><th class="num">Direct Arbitrage MF (Net)</th><th>Maturity</th><th>Recommendation &amp; Execute</th></tr></thead>
+          <tbody>{fd_cmp_rows_html}</tbody>
+        </table>
       </div>
     </section>
 

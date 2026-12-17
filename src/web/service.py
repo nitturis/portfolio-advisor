@@ -400,7 +400,7 @@ def load_portfolio_dashboard(
         price_map=price_map,
     )
     mutual_funds = build_mutual_funds_data(
-        holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats, etf_liquidity=etf_liquidity
+        holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats, etf_liquidity=etf_liquidity, fds=fds
     )
     return {
         "summary": summary,
