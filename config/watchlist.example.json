@@ -1,0 +1,24 @@
+{
+  "items": [
+    {
+      "symbol": "HDFCBANK",
+      "target_price": 0,
+      "thesis": "Large private bank compounder; monitor NIM & GNPA stability"
+    },
+    {
+      "symbol": "ICICIBANK",
+      "target_price": 0,
+      "thesis": "Core banking leader with healthy ROE & CASA"
+    },
+    {
+      "symbol": "INFY",
+      "target_price": 0,
+      "thesis": "High-ROCE IT services cash generator"
+    },
+    {
+      "symbol": "TCS",
+      "target_price": 0,
+      "thesis": "Tier-1 IT compounder with strong FCF yield"
+    }
+  ]
+}

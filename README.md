@@ -24,6 +24,7 @@ portfolio-advisor/
 ├── config/
 │   ├── user_profile.example.json    # Sample profile, goals, liabilities, tax buckets (copy or configure via Web UI Tab 5)
 │   ├── other_assets.example.json    # Sample FDs, EPF/PPF/NPS, Land/Real Estate, Planned Purchases
+│   ├── watchlist.example.json       # Sample watchlist for Tab 6 Opportunities Screener
 │   └── symbol_map.json              # Optional AMFI scheme codes & NSE/BSE ticker overrides
 ├── data/
 │   ├── inbox/                       # Gitignored user data directory
@@ -35,9 +36,9 @@ portfolio-advisor/
 │   │   └── transactions/                # Optional full tradebook CSV/XLS logs
 │   └── cache/                       # Local market price & AI audit caches (gitignored)
 ├── src/
-│   ├── ingest/                      # Parsers, market data, Screener/NSE fundamentals, MF analytics
-│   ├── analytics/                   # Allocator engine, FIFO tax ledger, Ollama AI audit, reports
-│   ├── web/                         # 5-tab Web UI (Overview, Stocks, MFs, AI Exit Audit, Settings)
+│   ├── ingest/                      # Parsers, market data, Screener/NSE fundamentals, sector filing KPIs, MF analytics
+│   ├── analytics/                   # Allocator engine, FIFO tax ledger, 3-axis IPS scorer, SQLite history tracker, reports
+│   ├── web/                         # 6-tab Web UI (Overview, Stocks, MFs, AI Exit Audit, Settings, Opportunities)
 │   └── main.py                      # CLI entrypoint (--cadence weekly|monthly|yearly|all)
 └── reports/
     └── YYYY-MM-DD_*.md              # Generated markdown action plans (gitignored)

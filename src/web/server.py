@@ -14,13 +14,16 @@ from src.web.service import (
     AdvisorConfig,
     load_portfolio_dashboard,
     record_portfolio_decision,
+    refresh_watchlist_metrics,
     save_inbox_upload,
     save_user_config,
+    update_watchlist,
     verify_pre_exit_symbol,
 )
 from src.web.views import (
     render_ai_audit_page,
     render_mutual_funds_page,
+    render_opportunities_page,
     render_overview_page,
     render_settings_page,
     render_stocks_page,
@@ -108,6 +111,8 @@ def make_handler(cfg: AdvisorConfig):
                     self._send_html(200, render_mutual_funds_page(data))
                 elif path == "/ai-audit":
                     self._send_html(200, render_ai_audit_page(data))
+                elif path == "/opportunities":
+                    self._send_html(200, render_opportunities_page(data))
                 elif path == "/settings":
                     self._send_html(200, render_settings_page(data))
                 elif path == "/api/portfolio":
@@ -199,6 +204,25 @@ def make_handler(cfg: AdvisorConfig):
                     self._send_json(200, res)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/watchlist":
+                try:
+                    req_json = json.loads(body.decode("utf-8") or "{}")
+                    res = update_watchlist(cfg, req_json)
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/watchlist/refresh":
+                try:
+                    res = refresh_watchlist_metrics(cfg)
+                    self._send_json(200, res)
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
                 return

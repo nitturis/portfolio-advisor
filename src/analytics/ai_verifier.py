@@ -10,6 +10,7 @@ from typing import Callable
 import requests
 
 from src.ingest.fundamentals import NseSession, _is_financial_sector
+from src.ingest.sector_filings import fetch_sector_kpis_for_symbol
 
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_CACHE_PATH = "data/cache/pre_exit_verifications.json"
@@ -150,6 +151,18 @@ TOOL_DEFINITIONS = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_sector_filing_kpis",
+            "description": "Extract sector-specific KPIs (Bank GNPA/NNPA/NIM/CASA, Infra Order Book) from Screener quarters and NSE filing PDFs.",
+            "parameters": {
+                "type": "object",
+                "properties": {"symbol": {"type": "string", "description": "NSE equity symbol"}},
+                "required": ["symbol"],
+            },
+        },
+    },
 ]
 
 
@@ -259,10 +272,12 @@ def evaluate_pre_exit_quantitatively(
     fund: dict | None,
     ai_entry: dict | None = None,
     holding_ctx: dict | None = None,
+    sector_kpis: dict | None = None,
 ) -> dict:
     """Compute a coverage-normalized 0-100 Quantitative IPS scorecard with 3 axes (Quality/Trajectory/Valuation)."""
     f = fund or {}
     h = holding_ctx or {}
+    sk = sector_kpis or {}
     ai_gist = extract_ai_verdict_gist(ai_entry)
     ans_upper = str((ai_entry or {}).get("answer") or "").upper()
     is_fin = _is_financial_sector(f.get("industry"))
@@ -450,9 +465,34 @@ def evaluate_pre_exit_quantitatively(
         ai_penalty -= 5
     if ai_gov_flag and (quality_score is None or quality_score < 60):
         ai_penalty -= 4
+
+    sector_kpi_badges: list[str] = []
+    gnpa = _num_val(sk.get("gnpa_pct"))
+    nnpa = _num_val(sk.get("nnpa_pct"))
+    nim = _num_val(sk.get("nim_pct"))
+    casa = _num_val(sk.get("casa_pct"))
+    order_book = _num_val(sk.get("order_book_cr"))
+    if gnpa is not None:
+        sector_kpi_badges.append(f"GNPA {gnpa:.2f}%")
+        if is_fin:
+            if gnpa <= 2.0:
+                ai_penalty += 4
+            elif gnpa > 5.0:
+                ai_penalty -= 6
+    if nnpa is not None:
+        sector_kpi_badges.append(f"NNPA {nnpa:.2f}%")
+    if nim is not None:
+        sector_kpi_badges.append(f"NIM {nim:.2f}%")
+    if casa is not None:
+        sector_kpi_badges.append(f"CASA {casa:.1f}%")
+    if order_book is not None:
+        sector_kpi_badges.append(f"Order Book Rs. {order_book:,.0f}Cr")
+    for b in sector_kpi_badges:
+        pillars.append(b)
+
     total_score = max(0, min(100, base_score + ai_penalty)) if avail > 0 else 0
     if ai_penalty < 0 and avail > 0:
-        pillars.append(f"AI Risk Adj: {ai_penalty}")
+        pillars.append(f"Risk/KPI Adj: {ai_penalty}")
 
     # Axis 2: Trajectory Classification
     if coverage_pct < 55:
@@ -553,6 +593,7 @@ def evaluate_pre_exit_quantitatively(
         "consistency": consistency,
         "consistency_kind": consistency_kind,
         "pillars": pillars,
+        "sector_kpi_badges": sector_kpi_badges,
         "ai_call": ai_call or None,
         "ai_cls": (ai_gist or {}).get("classification") or None,
     }
@@ -695,6 +736,15 @@ def run_ollama_pre_exit_verify(
                 announcements_fetcher(t_sym)
                 if announcements_fetcher is not None
                 else fetch_nse_announcements(t_sym, limit=6, session=nse_sess)
+            )
+            return json.dumps(data, default=str)
+        if name == "get_sector_filing_kpis":
+            ind = str((stock_context.get("fundamentals") or {}).get("industry") or "")
+            data = fetch_sector_kpis_for_symbol(
+                t_sym,
+                industry=ind,
+                session=nse_sess,
+                ann_fetcher=announcements_fetcher,
             )
             return json.dumps(data, default=str)
         return json.dumps({"error": f"Unknown tool: {name}"})

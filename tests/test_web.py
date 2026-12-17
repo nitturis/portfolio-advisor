@@ -125,6 +125,9 @@ class WebDashboardTests(unittest.TestCase):
             mf_analytics_cache_path=os.path.join(self.tmp.name, "mf.json"),
             verifications_cache_path=os.path.join(self.tmp.name, "verif.json"),
             decision_history_path=os.path.join(self.tmp.name, "decisions.json"),
+            watchlist_path=os.path.join(self.tmp.name, "watchlist.json"),
+            sector_kpis_cache_path=os.path.join(self.tmp.name, "sector_kpis.json"),
+            history_db_path=os.path.join(self.tmp.name, "history.db"),
             reports_dir=os.path.join(self.tmp.name, "reports"),
         )
         with open(self.cfg.verifications_cache_path, "w", encoding="utf-8") as f:
@@ -228,7 +231,7 @@ class WebDashboardTests(unittest.TestCase):
             self.assertEqual(dec_out["entry"]["decision"], "APPROVED")
 
         _, page4_after = self._get("/ai-audit")
-        self.assertIn("Decision History Log (1 recorded", page4_after)
+        self.assertIn("Decision History &amp; Post-Call Outcome Tracker (1 logged", page4_after)
         self.assertIn("APPROVED", page4_after)
 
         st_api, api_body = self._get("/api/portfolio")
@@ -370,6 +373,56 @@ class WebDashboardTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(bad_req)
         self.assertEqual(ctx.exception.code, 400)
+
+    def test_opportunities_and_watchlist_api(self) -> None:
+        status, html = self._get("/opportunities")
+        self.assertEqual(status, 200)
+        self.assertIn("6. Opportunities", html)
+        self.assertIn("6. Watchlist &amp; Investment Opportunities", html)
+
+        # Add a watchlist symbol via POST /api/watchlist
+        add_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/watchlist",
+            data=json.dumps({
+                "action": "add",
+                "symbol": "HDFCBANK",
+                "sector": "Banking",
+                "thesis": "Strong deposit franchise",
+                "target_price": 1750,
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(add_req) as resp:
+            self.assertEqual(resp.status, 200)
+            body = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body["ok"])
+
+        status, html2 = self._get("/opportunities")
+        self.assertEqual(status, 200)
+        self.assertIn("HDFCBANK", html2)
+        self.assertIn("Strong deposit franchise", html2)
+
+        # Remove the symbol via POST /api/watchlist
+        rm_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/watchlist",
+            data=json.dumps({"action": "remove", "symbol": "HDFCBANK"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(rm_req) as resp:
+            self.assertEqual(resp.status, 200)
+            body = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(body["ok"])
+
+        status, html3 = self._get("/opportunities")
+        self.assertEqual(status, 200)
+        self.assertNotIn("Strong deposit franchise", html3)
+
+        # Verify AI Audit page includes Decision Outcome Tracker heading
+        status_ai, ai_html = self._get("/ai-audit")
+        self.assertEqual(status_ai, 200)
+        self.assertIn("Decision History &amp; Post-Call Outcome Tracker", ai_html)
 
 
 if __name__ == "__main__":

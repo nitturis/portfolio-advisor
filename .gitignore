@@ -9,6 +9,7 @@ venv/
 # Personal household config (use config/*.example.json as templates)
 config/user_profile.json
 config/other_assets.json
+config/watchlist.json
 
 # Personal broker exports, FDs, transaction ledgers, caches & generated reports
 data/inbox/

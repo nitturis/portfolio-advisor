@@ -489,6 +489,7 @@ def build_stocks_data(
     investable_net_worth: float | None = None,
     ledger_stats: dict | None = None,
     verifications: dict[str, dict] | None = None,
+    sector_kpis: dict[str, dict] | None = None,
 ) -> dict:
     """Compute structured Stocks & ETFs recommendations, guardrails, and broker action payloads."""
     if holdings.empty:
@@ -499,6 +500,7 @@ def build_stocks_data(
         return {"ref_date": str(ref_date), "empty": True, "reason": "No Stock/ETF holdings found."}
 
     fund_map = fundamentals or {}
+    sk_map = sector_kpis or {}
     verif_map = enrich_verifications_with_freshness(verifications or {})
     ledger_per_sym = (ledger_stats or {}).get("per_symbol", {}) if (ledger_stats or {}).get("available") else {}
     cross_plans_raw = plan_cross_account_exits(holdings, fund_map, profile)
@@ -784,7 +786,13 @@ def build_stocks_data(
 
     def _enrich_ai_with_quant(sym_k: str, row_ctx: dict) -> tuple[dict | None, dict]:
         ai_raw = verif_map.get(sym_k)
-        q_eval = evaluate_pre_exit_quantitatively(sym_k, fund_map.get(sym_k), ai_raw, row_ctx)
+        q_eval = evaluate_pre_exit_quantitatively(
+            sym_k,
+            fund_map.get(sym_k),
+            ai_raw,
+            row_ctx,
+            sector_kpis=sk_map.get(sym_k),
+        )
         ai_v = extract_ai_verdict_gist(ai_raw)
         if ai_v is not None:
             ai_v["quant_call"] = q_eval["final_call"]
@@ -879,6 +887,7 @@ def build_stocks_report(
     investable_net_worth: float | None = None,
     ledger_stats: dict | None = None,
     verifications: dict[str, dict] | None = None,
+    sector_kpis: dict[str, dict] | None = None,
 ) -> str:
     """Build a Markdown Stocks & ETFs action report with IPS guardrails and exact share plans."""
     data = build_stocks_data(
@@ -889,6 +898,7 @@ def build_stocks_report(
         investable_net_worth=investable_net_worth,
         ledger_stats=ledger_stats,
         verifications=verifications,
+        sector_kpis=sector_kpis,
     )
     lines: list[str] = [
         f"# Stocks & ETFs Action Report ({ref_date})",
@@ -1786,6 +1796,7 @@ def write_all_reports(
     ledger_stats: dict | None = None,
     other_investments: pd.DataFrame | None = None,
     verifications: dict[str, dict] | None = None,
+    sector_kpis: dict[str, dict] | None = None,
 ) -> dict[str, str]:
     """Generate and write Markdown Summary, Stocks, and Mutual Funds report files."""
     os.makedirs(outdir, exist_ok=True)
@@ -1826,6 +1837,7 @@ def write_all_reports(
         investable_net_worth=investable_nw,
         ledger_stats=ledger_stats,
         verifications=verifications,
+        sector_kpis=sector_kpis,
     )
     mf_txt = build_mutual_funds_report(
         holdings, profile, ref_date, mf_analytics=mf_analytics, ledger_stats=ledger_stats
@@ -1859,4 +1871,116 @@ def write_all_reports(
         "summary_text": summary_txt,
         "stocks_text": stocks_txt,
         "mf_text": mf_txt,
+    }
+
+
+def build_opportunities_data(
+    watchlist: dict | None,
+    holdings: pd.DataFrame,
+    investable_net_worth: float,
+    ref_date: date,
+    fundamentals: dict[str, dict] | None = None,
+    verifications: dict[str, dict] | None = None,
+    sector_kpis: dict[str, dict] | None = None,
+    price_map: dict[str, float] | None = None,
+) -> dict:
+    """Evaluate Watchlist / New Investment Opportunities against IPS 3-axis quality, cap & margin-of-safety."""
+    items_raw = (watchlist or {}).get("items") or []
+    fund_map = fundamentals or {}
+    sk_map = sector_kpis or {}
+    verif_map = enrich_verifications_with_freshness(verifications or {})
+    px_map = price_map or {}
+
+    held_val_by_sym: dict[str, float] = {}
+    held_qty_by_sym: dict[str, int] = {}
+    unique_eq_count = 0
+    if not holdings.empty:
+        eq = holdings[~holdings.apply(is_mutual_fund_row, axis=1)]
+        direct_eq = eq[eq["asset_class"] == "Direct Equity"]
+        unique_eq_count = int(direct_eq["symbol"].nunique())
+        for sym_k, grp in eq.groupby("symbol"):
+            held_val_by_sym[str(sym_k).upper()] = float(grp["current_value"].sum())
+            held_qty_by_sym[str(sym_k).upper()] = int(round(float(grp["qty"].sum())))
+
+    nw = max(0.0, float(investable_net_worth or 0.0))
+    cap_limit = 0.08 * nw if nw > 0 else 250000.0
+    evaluated: list[dict] = []
+
+    for item in items_raw:
+        sym = str(item.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        target_price = float(item.get("target_price") or 0.0)
+        thesis = str(item.get("thesis") or "").strip()
+        fund = fund_map.get(sym)
+        sk = sk_map.get(sym)
+        ai_raw = verif_map.get(sym)
+
+        cmp_px = float((fund or {}).get("last_price") or px_map.get(sym) or 0.0)
+        held_val = held_val_by_sym.get(sym, 0.0)
+        held_qty = held_qty_by_sym.get(sym, 0)
+        cap_room = max(0.0, cap_limit - held_val)
+
+        sig = assess_stock_signal(fund, is_loss=False, is_micro=False)
+        qe = evaluate_pre_exit_quantitatively(
+            sym,
+            fund,
+            ai_entry=ai_raw,
+            holding_ctx={"qty": held_qty, "val": held_val, "pnl": 0.0},
+            sector_kpis=sk,
+        )
+        score = int(qe["score"])
+        cov = int(qe["coverage_pct"])
+        mos_pct = ((target_price - cmp_px) / target_price * 100.0) if (target_price > 0 and cmp_px > 0) else None
+
+        if cov < 55:
+            opp_call = "VERIFY / REFRESH DATA"
+            opp_kind = "VERIFY"
+        elif held_val > 0 and cap_room < 5000:
+            opp_call = "AT 8% CAP LIMIT (HOLD)"
+            opp_kind = "HOLD"
+        elif score >= 68 and (target_price <= 0 or (cmp_px > 0 and cmp_px <= target_price)):
+            if unique_eq_count > 20 and held_qty == 0:
+                opp_call = "WATCH (IPS >20 Stock Cap)"
+                opp_kind = "WATCH"
+            else:
+                opp_call = "BUY / ACCUMULATE"
+                opp_kind = "BUY"
+        elif score >= 58:
+            opp_call = "WATCH / WAIT FOR DIP"
+            opp_kind = "WATCH"
+        else:
+            opp_call = "AVOID / WEAK"
+            opp_kind = "AVOID"
+
+        buy_budget = min(25000.0, cap_room)
+        buy_qty = max(1, int(buy_budget // cmp_px)) if (opp_kind == "BUY" and cmp_px > 0 and buy_budget >= cmp_px) else 0
+
+        evaluated.append({
+            "symbol": sym,
+            "cmp": round(cmp_px, 2),
+            "target_price": round(target_price, 2),
+            "mos_pct": round(mos_pct, 1) if mos_pct is not None else None,
+            "thesis": thesis,
+            "held_qty": held_qty,
+            "held_val": round(held_val, 0),
+            "cap_room": round(cap_room, 0),
+            "sig_verdict": sig["verdict"],
+            "sig_summary": sig["summary"],
+            "quant_eval": qe,
+            "ai_verdict": extract_ai_verdict_gist(ai_raw),
+            "opp_call": opp_call,
+            "opp_kind": opp_kind,
+            "buy_qty": buy_qty,
+        })
+
+    order_rank = {"BUY": 0, "WATCH": 1, "HOLD": 2, "VERIFY": 3, "AVOID": 4}
+    evaluated.sort(key=lambda r: (order_rank.get(r["opp_kind"], 9), -int(r["quant_eval"]["score"]), r["symbol"]))
+    return {
+        "ref_date": str(ref_date),
+        "unique_eq_count": unique_eq_count,
+        "stock_cap_alert": unique_eq_count > 20,
+        "items": evaluated,
+        "buy_count": sum(1 for r in evaluated if r["opp_kind"] == "BUY"),
+        "watch_count": sum(1 for r in evaluated if r["opp_kind"] == "WATCH"),
     }

@@ -891,6 +891,7 @@ def _render_shell(title: str, active_nav: str, ref_date: str, body_html: str, ex
         ("stocks", "/stocks", "2. Stocks & ETFs"),
         ("mf", "/mutual-funds", "3. Mutual Funds & Tax"),
         ("ai", "/ai-audit", "4. AI Exit Audit (1.3.D)"),
+        ("opportunities", "/opportunities", "6. Opportunities"),
         ("settings", "/settings", "5. Profile & Goals Setup"),
     ]
     nav_html = "".join(
@@ -1765,12 +1766,19 @@ def render_ai_audit_page(data: dict) -> str:
             c_badge = '<span class="badge badge-neutral">Quant Only (AI Pending)</span>'
 
         qual_str = f"{qual_score}/100" if qual_score is not None else "N/A"
+        s_delta = p.get("score_delta") or {}
+        delta_chip = ""
+        if s_delta.get("delta") is not None:
+            d_val = int(s_delta["delta"])
+            d_cls = "sig-pill-good" if d_val > 0 else ("sig-pill-warn" if d_val < 0 else "")
+            delta_chip = f'<span class="sig-pill {d_cls}" style="cursor:default"><strong>Trend Δ:</strong> {d_val:+d} vs {_e(s_delta.get("prev_date"))}</span>'
         axes_bar = (
             f'<div class="sig-pills" style="margin-top:6px">'
             f'<span class="sig-pill sig-pill-good" style="cursor:default"><strong>Quality:</strong> {_e(qual_str)}</span>'
             f'<span class="sig-pill" style="cursor:default"><strong>Trajectory:</strong> {_e(traj)}</span>'
             f'<span class="sig-pill" style="cursor:default"><strong>Valuation:</strong> {_e(val_lbl)}</span>'
             f'<span class="sig-pill" style="cursor:default">{_e(cov_str)}</span>'
+            f'{delta_chip}'
             f'</div>'
         )
         pillar_chips = "".join(
@@ -1862,6 +1870,23 @@ def render_ai_audit_page(data: dict) -> str:
             f'</div>'
         )
 
+    out_sum = st.get("outcome_summary") or {}
+    out_summary_line = (
+        f"Avoided Loss: {out_sum.get('avoided_loss_count', 0)} · "
+        f"Validated Hold: {out_sum.get('validated_hold_count', 0)} · "
+        f"False SELL Risk: {out_sum.get('false_sell_risk_count', 0)}"
+    )
+    dec_rows_html = "".join(
+        f'<tr><td>{_e(d.get("as_of"))}</td><td><strong>{_e(d.get("symbol"))}</strong></td>'
+        f'<td>{_badge_for_action("HOLD" if d.get("decision") == "APPROVED" else "SELL" if d.get("decision") == "EXECUTED" else "TRIM", d.get("decision"))}</td>'
+        f'<td>{_e(d.get("call"))}</td><td>{_e(d.get("score"))} / {_e(d.get("coverage_pct"))}%</td>'
+        f'<td class="num">{_inr(d.get("price", 0))}</td>'
+        f'<td class="num">{_inr(d.get("current_price", d.get("price", 0)))}</td>'
+        f'<td class="num {_e(d.get("outcome_cls", ""))}">{_e(d.get("outcome_verdict", "-"))}</td>'
+        f'<td class="num">{_e(d.get("qty", 0))}</td><td>{_e(d.get("tax_bucket"))}</td></tr>'
+        for d in reversed(dec_hist[-30:])
+    ) or '<tr><td colspan="10" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'
+
     body = f"""
     <div class="page-header">
       <div>
@@ -1942,11 +1967,11 @@ def render_ai_audit_page(data: dict) -> str:
     </section>
 
     <details class="card">
-      <summary style="cursor:pointer;font-weight:600">Decision History Log ({len(dec_hist)} recorded approval / execution / deferral events)</summary>
+      <summary style="cursor:pointer;font-weight:600">Decision History &amp; Post-Call Outcome Tracker ({len(dec_hist)} logged · {_e(out_summary_line)})</summary>
       <div class="table-wrap" style="margin-top:12px">
         <table>
-          <thead><tr><th>Timestamp</th><th>Symbol</th><th>Decision</th><th>Call</th><th>Score / Cov</th><th class="num">Price</th><th class="num">Qty</th><th>Account</th></tr></thead>
-          <tbody>{"".join(f'<tr><td>{_e(d.get("as_of"))}</td><td><strong>{_e(d.get("symbol"))}</strong></td><td>{_badge_for_action("HOLD" if d.get("decision") == "APPROVED" else "SELL" if d.get("decision") == "EXECUTED" else "TRIM", d.get("decision"))}</td><td>{_e(d.get("call"))}</td><td>{_e(d.get("score"))} / {_e(d.get("coverage_pct"))}%</td><td class="num">{_inr(d.get("price", 0))}</td><td class="num">{_e(d.get("qty", 0))}</td><td>{_e(d.get("tax_bucket"))}</td></tr>' for d in reversed(dec_hist[-30:])) or '<tr><td colspan="8" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'}</tbody>
+          <thead><tr><th>Timestamp</th><th>Symbol</th><th>Decision</th><th>Call</th><th>Score / Cov</th><th class="num">Call Price</th><th class="num">Current</th><th class="num">Outcome</th><th class="num">Qty</th><th>Account</th></tr></thead>
+          <tbody>{dec_rows_html}</tbody>
         </table>
       </div>
     </details>
@@ -2829,3 +2854,183 @@ def render_settings_page(data: dict) -> str:
     }
     """
     return _render_shell("Profile & Goals Setup", "settings", ref_date, body, extra_js=extra_js)
+
+
+def render_opportunities_page(data: dict) -> str:
+    """Page 6: Watchlist & New Investment Opportunities Screener with 3-axis IPS scoring."""
+    opp = data.get("opportunities") or {}
+    ref_date = opp.get("ref_date") or data["summary"]["ref_date"]
+    items = opp.get("items") or []
+    verif_map = (data.get("stocks") or {}).get("verifications") or {}
+
+    rows_html: list[str] = []
+    for r in items:
+        sym = r["symbol"]
+        qe = r.get("quant_eval") or {}
+        score = qe.get("score")
+        cov = qe.get("coverage_pct")
+        qual = qe.get("quality_score")
+        traj = qe.get("trajectory", "N/A")
+        val_lbl = qe.get("valuation_label", "Valuation N/A")
+        okind = r["opp_kind"]
+        badge_kind = "INVEST" if okind == "BUY" else ("HOLD" if okind == "HOLD" else ("SELL" if okind == "AVOID" else "TRIM"))
+
+        cmp_px = float(r.get("cmp") or 0.0)
+        tgt_px = float(r.get("target_price") or 0.0)
+        mos = r.get("mos_pct")
+        mos_str = f" ({mos:+.1f}% vs target)" if mos is not None else ""
+        px_cell = (
+            f"<div><strong>{_inr(cmp_px)}</strong></div>"
+            + (f'<div class="muted">Target: {_inr(tgt_px)}{_e(mos_str)}</div>' if tgt_px > 0 else '<div class="muted">No target set</div>')
+        )
+        held_cell = (
+            f"<div>{_inr(r['held_val'])} ({r['held_qty']} sh)</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
+            if r["held_qty"] > 0 else f"<div>Not held</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
+        )
+        pillars_html = "".join(f'<span class="sig-pill" style="cursor:default">{_e(pl)}</span>' for pl in (qe.get("pillars") or []))
+        axes_html = (
+            f'<div class="sig-pills" style="margin-bottom:4px">'
+            f'<span class="sig-pill sig-pill-good" style="cursor:default"><strong>Quality:</strong> {_e(qual if qual is not None else "N/A")}/100</span>'
+            f'<span class="sig-pill" style="cursor:default"><strong>Trajectory:</strong> {_e(traj)}</span>'
+            f'<span class="sig-pill" style="cursor:default"><strong>Valuation:</strong> {_e(val_lbl)}</span>'
+            f'<span class="sig-pill" style="cursor:default">Cov {_e(cov)}%</span>'
+            f'</div>'
+            f'<div class="sig-pills">{pillars_html}</div>'
+        )
+        ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
+        buy_btn = (
+            _broker_action_buttons("Zerodha", sym, "BUY", r["buy_qty"], cmp_px, label=f"Kite BUY {r['buy_qty']}")
+            if r.get("buy_qty", 0) > 0 else ""
+        )
+        v_obj = verif_map.get(sym)
+        rows_html.append(
+            f'<tr class="opp-row" data-symbol="{_e(sym)}" data-kind="{_e(okind)}">'
+            f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(r["thesis"] or "-")}</div></td>'
+            f'<td>{px_cell}</td>'
+            f'<td>{held_cell}</td>'
+            f'<td>{_badge_for_action(badge_kind, f"{r["opp_call"]} ({score}/100)")}</td>'
+            f'<td>{axes_html}{ai_chip}</td>'
+            f'<td>{buy_btn}<div class="action-btns" style="margin-top:6px">'
+            f'<button type="button" class="btn-xs btn-coin" onclick="verifyWatchlistSym(\'{_e(sym)}\', this)">{"AI Re-check" if v_obj else "Run AI Audit"}</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="removeWatchlistSym(\'{_e(sym)}\')">Remove</button>'
+            f'</div></td>'
+            f'</tr>'
+        )
+
+    cap_note = (
+        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>IPS Stock Count Guardrail:</strong> You currently hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities (target 15–20). Prefer upgrading/replacing weak exits before adding brand-new tickers.</div>'
+        if opp.get("stock_cap_alert") else ""
+    )
+
+    body = f"""
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">6. Watchlist &amp; Investment Opportunities</h1>
+        <p class="page-sub">Screen candidate stocks using the 3-axis IPS engine, concentration cap (&le; 8% net worth), and margin of safety vs. target buy price.</p>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-primary" onclick="refreshWatchlist(this)">Refresh Watchlist Metrics</button>
+      </div>
+    </div>
+
+    <section class="kpi-grid">
+      <div class="kpi-card"><div class="kpi-label">Watchlist Symbols</div><div class="kpi-val">{len(items)}</div><div class="kpi-note">Saved in config/watchlist.json</div></div>
+      <div class="kpi-card"><div class="kpi-label">Buy / Accumulate Ready</div><div class="kpi-val pos">{opp.get("buy_count", 0)}</div><div class="kpi-note">Score &ge; 68 &amp; within target/cap</div></div>
+      <div class="kpi-card"><div class="kpi-label">Watch / Wait For Dip</div><div class="kpi-val">{opp.get("watch_count", 0)}</div><div class="kpi-note">Good quality; wait for valuation/slots</div></div>
+      <div class="kpi-card"><div class="kpi-label">Direct Stock Count</div><div class="kpi-val">{opp.get("unique_eq_count", 0)} / 20</div><div class="kpi-note">IPS single-portfolio target: 15–20</div></div>
+    </section>
+
+    {cap_note}
+
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">Add or Update Watchlist Candidate</h2></div>
+      <form onsubmit="return addWatchlistSym(event)" style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <label class="muted">NSE Symbol<br><input id="wl-sym" class="input-sm" placeholder="e.g. HDFCBANK" required></label>
+        <label class="muted">Target Buy Price (Rs., 0 = CMP)<br><input id="wl-target" type="number" step="0.05" class="input-sm" value="0"></label>
+        <label class="muted" style="flex:1;min-width:220px">Investment Thesis / Trigger<br><input id="wl-thesis" class="input-sm" style="width:100%" placeholder="Quality moat, ROE > 15%, buy on dip..."></label>
+        <button type="submit" class="btn btn-dark">+ Add / Update Watchlist</button>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">Scored Opportunities</h2></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol &amp; Thesis</th><th>Price &amp; Target</th><th>Held &amp; 8% Cap</th><th>Opportunity Call</th><th>3-Axis IPS Breakdown</th><th>Actions</th></tr></thead>
+          <tbody>{''.join(rows_html) or '<tr><td colspan="6" class="muted">Watchlist is empty. Add a symbol above.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
+    """
+
+    extra_js = r"""
+    async function addWatchlistSym(ev) {
+      ev.preventDefault();
+      const symbol = (document.getElementById('wl-sym')?.value || '').trim().toUpperCase();
+      const target_price = parseFloat(document.getElementById('wl-target')?.value || '0');
+      const thesis = (document.getElementById('wl-thesis')?.value || '').trim();
+      if (!symbol) return false;
+      try {
+        const res = await fetch('/api/watchlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'add', symbol, target_price, thesis }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Failed to add');
+        showToast('Saved ' + symbol + ' to watchlist. Refreshing...');
+        setTimeout(() => window.location.reload(), 400);
+      } catch (err) {
+        showToast('Watchlist error: ' + err.message, 5000);
+      }
+      return false;
+    }
+
+    async function removeWatchlistSym(symbol) {
+      try {
+        const res = await fetch('/api/watchlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'remove', symbol }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Failed');
+        window.location.reload();
+      } catch (err) {
+        showToast('Remove error: ' + err.message, 5000);
+      }
+    }
+
+    async function refreshWatchlist(btn) {
+      if (btn) { btn.disabled = true; btn.textContent = 'Refreshing...'; }
+      try {
+        const res = await fetch('/api/watchlist/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Refresh failed');
+        showToast('Refreshed ' + out.refreshed + '/' + out.total + ' watchlist symbols.');
+        setTimeout(() => window.location.reload(), 500);
+      } catch (err) {
+        showToast('Refresh error: ' + err.message, 5000);
+        if (btn) { btn.disabled = false; btn.textContent = 'Refresh Watchlist Metrics'; }
+      }
+    }
+
+    async function verifyWatchlistSym(symbol, btn) {
+      if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
+      try {
+        const res = await fetch('/api/verify-exit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbol, force: true }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'AI Audit failed');
+        showToast('Completed AI check for ' + symbol);
+        setTimeout(() => window.location.reload(), 500);
+      } catch (err) {
+        showToast('AI error: ' + err.message, 5000);
+        if (btn) { btn.disabled = false; btn.textContent = 'Run AI Audit'; }
+      }
+    }
+    """
+    return _render_shell("Opportunities", "opportunities", ref_date, body, extra_js=extra_js)

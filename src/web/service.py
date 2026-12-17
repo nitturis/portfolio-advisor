@@ -17,14 +17,31 @@ from src.analytics.ai_verifier import (
     record_decision_action,
     run_ollama_pre_exit_verify,
 )
+from src.analytics.history_store import (
+    evaluate_decision_outcomes,
+    get_previous_score_deltas,
+    record_score_snapshots,
+    sync_decision_to_db,
+)
 from src.analytics.reports import (
     build_mutual_funds_data,
+    build_opportunities_data,
     build_stocks_data,
     build_summary_data,
     write_all_reports,
 )
 from src.analytics.transactions import analyze_icici_equity_ledger
-from src.ingest.fundamentals import load_fundamentals_cache, refresh_equity_fundamentals
+from src.ingest.fundamentals import (
+    fetch_symbol_fundamentals,
+    load_fundamentals_cache,
+    refresh_equity_fundamentals,
+    save_fundamentals_cache,
+)
+from src.ingest.sector_filings import (
+    fetch_sector_kpis_for_symbol,
+    load_sector_kpis_cache,
+    save_sector_kpis_cache,
+)
 from src.ingest.loaders import (
     load_fixed_deposits,
     load_icici_equity,
@@ -56,6 +73,9 @@ class AdvisorConfig:
     mf_analytics_cache_path: str = "data/cache/mf_analytics.json"
     verifications_cache_path: str = "data/cache/pre_exit_verifications.json"
     decision_history_path: str = "data/cache/decision_history.json"
+    sector_kpis_cache_path: str = "data/cache/sector_kpis.json"
+    history_db_path: str = "data/cache/portfolio_history.db"
+    watchlist_path: str = "config/watchlist.json"
     reports_dir: str = "reports"
 
 
@@ -244,6 +264,16 @@ def load_portfolio_dashboard(
         cached_verifs = enrich_verifications_with_freshness(
             load_verification_cache(cfg.verifications_cache_path)
         )
+        sector_kpis = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
+        if refresh_live and not holdings.empty:
+            for sym_k, fdata in (fundamentals or {}).items():
+                if sym_k not in sector_kpis:
+                    sk = fetch_sector_kpis_for_symbol(sym_k, industry=str(fdata.get("industry") or ""))
+                    if any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
+                        sector_kpis[sym_k] = sk
+            if sector_kpis:
+                save_sector_kpis_cache(cfg.sector_kpis_cache_path, sector_kpis)
+
         if write_reports and not holdings.empty:
             tx_df = load_icici_equity_transactions(cfg.inbox_dir)
             ledger_stats = analyze_icici_equity_ledger(holdings, tx_df, today)
@@ -260,6 +290,7 @@ def load_portfolio_dashboard(
                 ledger_stats=ledger_stats,
                 other_investments=other_investments,
                 verifications=cached_verifs,
+                sector_kpis=sector_kpis,
             )
         else:
             tx_df = load_icici_equity_transactions(cfg.inbox_dir)
@@ -284,11 +315,48 @@ def load_portfolio_dashboard(
         investable_net_worth=summary["investable_net_worth"],
         ledger_stats=ledger_stats,
         verifications=cached_verifs,
+        sector_kpis=sector_kpis,
     )
     stocks["verifications"] = cached_verifs
-    dec_hist = load_decision_history(cfg.decision_history_path)
+
+    price_map: dict[str, float] = {}
+    if not holdings.empty:
+        for _, hrow in holdings.iterrows():
+            s_k = str(hrow.get("symbol") or "").upper()
+            px_v = float(hrow.get("current_price") or 0.0)
+            if s_k and px_v > 0:
+                price_map[s_k] = px_v
+    for s_k, fdata in (fundamentals or {}).items():
+        if s_k not in price_map and fdata.get("last_price"):
+            price_map[s_k] = float(fdata["last_price"])
+
+    prompts_list = stocks.get("pre_exit_prompts") or []
+    record_score_snapshots(cfg.history_db_path, today, prompts_list, price_map=price_map)
+    latest_scores = {
+        str(p["symbol"]).upper(): int((p.get("quant_eval") or {}).get("score") or 0)
+        for p in prompts_list
+    }
+    deltas = get_previous_score_deltas(cfg.history_db_path, today, latest_scores=latest_scores)
+    for p in prompts_list:
+        p["score_delta"] = deltas.get(str(p["symbol"]).upper())
+
+    raw_dec_hist = load_decision_history(cfg.decision_history_path)
+    dec_hist, outcome_summary = evaluate_decision_outcomes(raw_dec_hist, price_map, ref_date=today)
     stocks["decision_history"] = dec_hist
+    stocks["outcome_summary"] = outcome_summary
     stocks["latest_decisions"] = latest_decisions_by_symbol(dec_hist)
+
+    watchlist = load_json(cfg.watchlist_path)
+    opportunities = build_opportunities_data(
+        watchlist,
+        holdings,
+        summary["investable_net_worth"],
+        today,
+        fundamentals=fundamentals,
+        verifications=cached_verifs,
+        sector_kpis=sector_kpis,
+        price_map=price_map,
+    )
     mutual_funds = build_mutual_funds_data(
         holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats
     )
@@ -296,6 +364,7 @@ def load_portfolio_dashboard(
         "summary": summary,
         "stocks": stocks,
         "mutual_funds": mutual_funds,
+        "opportunities": opportunities,
         "inbox_files": list_inbox_files(cfg.inbox_dir),
         "refresh_stats": refresh_stats,
         "config": {"profile": profile, "other_assets": other_assets},
@@ -386,4 +455,77 @@ def record_portfolio_decision(cfg: AdvisorConfig, payload: dict) -> dict:
             tax_bucket=str(payload.get("tax_bucket") or ""),
             note=str(payload.get("note") or ""),
         )
+        sync_decision_to_db(cfg.history_db_path, entry)
     return {"ok": True, "entry": entry}
+
+
+def update_watchlist(cfg: AdvisorConfig, payload: dict) -> dict:
+    """Add, update, or remove a watchlist opportunity symbol in config/watchlist.json."""
+    action = str(payload.get("action") or "add").strip().lower()
+    sym = str(payload.get("symbol") or "").strip().upper()
+    if not sym:
+        raise ValueError("Missing watchlist symbol.")
+
+    with _REFRESH_LOCK:
+        wl = load_json(cfg.watchlist_path) or {}
+        items = list(wl.get("items") or [])
+        if action == "remove":
+            items = [x for x in items if str(x.get("symbol") or "").strip().upper() != sym]
+        elif action in ("add", "update"):
+            t_px = float(payload.get("target_price") or 0.0)
+            thesis = str(payload.get("thesis") or "").strip()
+            updated = False
+            for x in items:
+                if str(x.get("symbol") or "").strip().upper() == sym:
+                    x["target_price"] = t_px
+                    x["thesis"] = thesis
+                    updated = True
+                    break
+            if not updated:
+                items.append({"symbol": sym, "target_price": t_px, "thesis": thesis})
+        else:
+            raise ValueError(f"Unsupported watchlist action: {action}")
+
+        os.makedirs(os.path.dirname(cfg.watchlist_path) or ".", exist_ok=True)
+        with open(cfg.watchlist_path, "w", encoding="utf-8") as f:
+            json.dump({"items": items}, f, indent=2)
+    return {"ok": True, "items": items}
+
+
+def refresh_watchlist_metrics(
+    cfg: AdvisorConfig,
+    fetcher=None,
+    sector_fetcher=None,
+) -> dict:
+    """Fetch live NSE/Screener fundamentals and Sector KPIs for all watchlist symbols."""
+    with _REFRESH_LOCK:
+        wl = load_json(cfg.watchlist_path) or {}
+        items = list(wl.get("items") or [])
+        fund_map = load_fundamentals_cache(cfg.fundamentals_cache_path)
+        sk_map = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
+        refreshed = 0
+        for item in items:
+            sym = str(item.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            try:
+                fdata = (
+                    fetcher(sym, fund_map.get(sym))
+                    if fetcher is not None
+                    else fetch_symbol_fundamentals(sym, cached_entry=fund_map.get(sym))
+                )
+                if fdata:
+                    fund_map[sym] = fdata
+                    refreshed += 1
+                sk = (
+                    sector_fetcher(sym, str((fdata or {}).get("industry") or ""))
+                    if sector_fetcher is not None
+                    else fetch_sector_kpis_for_symbol(sym, industry=str((fdata or {}).get("industry") or ""))
+                )
+                if sk and any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
+                    sk_map[sym] = sk
+            except Exception:
+                continue
+        save_fundamentals_cache(cfg.fundamentals_cache_path, fund_map)
+        save_sector_kpis_cache(cfg.sector_kpis_cache_path, sk_map)
+    return {"ok": True, "refreshed": refreshed, "total": len(items)}
