@@ -481,6 +481,125 @@ def _classify_micro_stocks(
     return loss_rows, gain_rows
 
 
+_ACRONYM_TOKENS = {
+    "M&M", "TCS", "HDFC", "ICICI", "SBI", "IDFC", "IRCTC", "IRFC", "IEX", "NTPC",
+    "GAIL", "BHEL", "BEL", "HEG", "PCBL", "JSW", "JSL", "L&T", "ETF", "BEES",
+    "PSU", "IT", "PNB", "NHPC", "ONGC", "NMDC", "SAIL", "IOC", "BPCL", "HPCL",
+    "MRPL", "OIL", "RECL", "PFC", "IIFL", "RBL", "MCX", "BSE", "CDSL", "CAMS",
+}
+
+
+def _format_company_name(raw: object, fallback_sym: str = "") -> str:
+    txt = str(raw or "").strip()
+    if not txt or txt.upper() in ("NONE", "NAN", "NULL", fallback_sym.upper()):
+        return fallback_sym
+    if txt.isupper():
+        words = []
+        for w in txt.split():
+            if w in _ACRONYM_TOKENS:
+                words.append(w)
+            elif len(w) <= 3 and w.isalpha() and w not in {"AND", "THE", "FOR", "OF"}:
+                words.append(w)
+            else:
+                words.append(w.title())
+        return " ".join(words)
+    return txt
+
+
+def _build_stock_identity_lookup(
+    eq: pd.DataFrame,
+    fund_map: dict[str, dict],
+    ledger_per_sym: dict[str, dict] | None = None,
+) -> tuple[dict[tuple[str, str], dict], dict[str, dict]]:
+    """Resolve full company_name, ISIN, and broker short names across ICICI/Zerodha/NSE/Screener."""
+    lmap = ledger_per_sym or {}
+    by_isin_name: dict[str, str] = {}
+    by_sym_isin: dict[str, str] = {}
+    by_sym_name: dict[str, str] = {}
+    codes_by_sym: dict[str, dict[str, str]] = {}
+
+    if eq is not None and not eq.empty:
+        has_bsym = "broker_symbol" in eq.columns
+        has_isin = "isin" in eq.columns
+        for _, r in eq.iterrows():
+            sym = str(r.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            brk = str(r.get("broker") or "").strip()
+            bsym = str(r.get("broker_symbol") or sym).strip().upper() if has_bsym else sym
+            isin = str(r.get("isin") or "").strip().upper() if has_isin else ""
+            if isin in ("NONE", "NAN"):
+                isin = ""
+            raw_name = str(r.get("name") or "").strip()
+            if raw_name and raw_name.upper() != sym and raw_name.upper() != bsym:
+                formatted = _format_company_name(raw_name, sym)
+                by_sym_name.setdefault(sym, formatted)
+                if isin:
+                    by_isin_name.setdefault(isin, formatted)
+            if isin:
+                by_sym_isin.setdefault(sym, isin)
+            if brk:
+                codes_by_sym.setdefault(sym, {})[brk] = bsym
+
+    for sym_k, info in lmap.items():
+        s_u = str(sym_k).upper()
+        isin_l = str(info.get("isin") or "").strip().upper()
+        cname_l = str(info.get("company_name") or "").strip()
+        icici_c = str(info.get("icici_code") or "").strip().upper()
+        if isin_l:
+            by_sym_isin.setdefault(s_u, isin_l)
+        if cname_l:
+            formatted = _format_company_name(cname_l, s_u)
+            by_sym_name.setdefault(s_u, formatted)
+            if isin_l:
+                by_isin_name.setdefault(isin_l, formatted)
+        if icici_c:
+            codes_by_sym.setdefault(s_u, {}).setdefault("ICICI Direct", icici_c)
+
+    for sym_k, f in (fund_map or {}).items():
+        s_u = str(sym_k).upper()
+        isin_f = str(f.get("isin") or "").strip().upper()
+        cname_f = str(f.get("company_name") or f.get("scr_company_name") or "").strip()
+        if isin_f and isin_f not in ("NONE", "NAN"):
+            by_sym_isin.setdefault(s_u, isin_f)
+        if cname_f:
+            formatted = _format_company_name(cname_f, s_u)
+            by_sym_name.setdefault(s_u, formatted)
+            if isin_f:
+                by_isin_name.setdefault(isin_f, formatted)
+
+    by_pair: dict[tuple[str, str], dict] = {}
+    by_sym: dict[str, dict] = {}
+    all_syms = set(by_sym_name.keys()) | set(by_sym_isin.keys()) | set(codes_by_sym.keys()) | {
+        str(k).upper() for k in (fund_map or {}).keys()
+    }
+    for sym in all_syms:
+        isin = by_sym_isin.get(sym, "")
+        cname = by_sym_name.get(sym) or (by_isin_name.get(isin) if isin else "") or sym
+        bmap = codes_by_sym.get(sym, {})
+        code_parts = [
+            f"{('Kite' if 'zerodha' in b.lower() else 'ICICI' if 'icici' in b.lower() else b)}: {c}"
+            for b, c in sorted(bmap.items())
+        ]
+        by_sym[sym] = {
+            "company_name": cname,
+            "isin": isin,
+            "broker_symbol": next(iter(bmap.values()), sym) if len(bmap) == 1 else sym,
+            "broker_codes": bmap,
+            "broker_codes_str": " · ".join(code_parts),
+        }
+        for brk, bsym in bmap.items():
+            by_pair[(sym, brk)] = {
+                "company_name": cname,
+                "isin": isin,
+                "broker_symbol": bsym,
+                "broker_codes": bmap,
+                "broker_codes_str": f"{'Kite' if 'zerodha' in brk.lower() else 'ICICI' if 'icici' in brk.lower() else brk}: {bsym}",
+            }
+
+    return by_pair, by_sym
+
+
 def _fifo_tax_info(sym: str, broker: str, ledger_per_sym: dict[str, dict]) -> dict:
     if broker != "ICICI Direct":
         return {"tax_lot_note": "", "ltcg_qty": 0, "stcg_qty": 0, "is_sip_active": False}
@@ -526,6 +645,7 @@ def build_stocks_data(
     sk_map = sector_kpis or {}
     verif_map = enrich_verifications_with_freshness(verifications or {})
     ledger_per_sym = (ledger_stats or {}).get("per_symbol", {}) if (ledger_stats or {}).get("available") else {}
+    id_by_pair, id_by_sym = _build_stock_identity_lookup(eq, fund_map, ledger_per_sym)
     cross_plans_raw = plan_cross_account_exits(holdings, fund_map, profile)
     dup_syms = {p["symbol"] for p in cross_plans_raw}
 
@@ -576,8 +696,13 @@ def build_stocks_data(
 
         self_tax_broker = s.get("broker", "ICICI Direct") if s else "ICICI Direct"
         self_tax = _fifo_tax_info(p["symbol"], self_tax_broker, ledger_per_sym)
+        ident = id_by_sym.get(p["symbol"], {})
         cross_accounts.append({
             **p,
+            "company_name": ident.get("company_name") or p["symbol"],
+            "isin": ident.get("isin") or "",
+            "broker_symbol": ident.get("broker_symbol") or p["symbol"],
+            "broker_codes_str": ident.get("broker_codes_str") or "",
             "s_str": f"{s['qty']:.0f} / Rs. {s['val']:,.0f} / Rs. {s['pnl']:+,.0f}" if s else "-",
             "w_str": f"{w['qty']:.0f} / Rs. {w['val']:,.0f} / Rs. {w['pnl']:+,.0f}" if w else "-",
             "sell_ltp": sell_ltp,
@@ -614,8 +739,12 @@ def build_stocks_data(
             action_cell = f"**HOLD** (0/{r['qty']} sell)"
             action_kind = "HOLD"
         tax_info = _fifo_tax_info(r["symbol"], r["broker"], ledger_per_sym)
+        ident = id_by_pair.get((r["symbol"], r["broker"])) or id_by_sym.get(r["symbol"]) or {}
         loss_tails.append({
             **r,
+            "company_name": ident.get("company_name") or r["symbol"],
+            "isin": ident.get("isin") or "",
+            "broker_symbol": ident.get("broker_symbol") or r["symbol"],
             "b_short": b_short,
             "sell_amt": sell_amt,
             "action_cell": action_cell,
@@ -642,8 +771,12 @@ def build_stocks_data(
             action_cell = f"**HOLD** (or **INVEST +Rs. {topup_amt:,.0f}** / ~{topup_sh} sh in Direct/Zerodha)"
             action_kind = "INVEST"
         tax_info = _fifo_tax_info(r["symbol"], r["broker"], ledger_per_sym)
+        ident = id_by_pair.get((r["symbol"], r["broker"])) or id_by_sym.get(r["symbol"]) or {}
         micro_gains.append({
             **r,
+            "company_name": ident.get("company_name") or r["symbol"],
+            "isin": ident.get("isin") or "",
+            "broker_symbol": ident.get("broker_symbol") or r["symbol"],
             "b_short": b_short,
             "sell_amt": sell_amt,
             "topup_amt": topup_amt,
@@ -717,8 +850,12 @@ def build_stocks_data(
                 action_kind = "HOLD"
 
         tax_info = _fifo_tax_info(sym, r["broker"], ledger_per_sym)
+        ident = id_by_pair.get((sym, str(r["broker"]))) or id_by_sym.get(sym) or {}
         core_positions.append({
             "symbol": sym,
+            "company_name": ident.get("company_name") or sym,
+            "isin": ident.get("isin") or "",
+            "broker_symbol": ident.get("broker_symbol") or sym,
             "broker": r["broker"],
             "b_short": b_short,
             "asset": r["asset"],
@@ -802,6 +939,10 @@ def build_stocks_data(
                 pnl_v = float(r.get("pnl") or 0.0)
                 ltp_v = float(r.get("ltp") or 0.0)
             holding_lookup[sym_k] = {
+                "company_name": str(r.get("company_name") or (id_by_sym.get(sym_k) or {}).get("company_name") or sym_k),
+                "isin": str(r.get("isin") or (id_by_sym.get(sym_k) or {}).get("isin") or ""),
+                "broker_symbol": str(r.get("broker_symbol") or (id_by_sym.get(sym_k) or {}).get("broker_symbol") or sym_k),
+                "broker_codes_str": str((id_by_sym.get(sym_k) or {}).get("broker_codes_str") or ""),
                 "broker": brk,
                 "b_short": b_sh,
                 "qty": qty_v,
@@ -2189,8 +2330,10 @@ def build_opportunities_data(
     held_val_by_sym: dict[str, float] = {}
     held_qty_by_sym: dict[str, int] = {}
     unique_eq_count = 0
+    eq_opp = holdings[~holdings.apply(is_mutual_fund_row, axis=1)] if not holdings.empty else pd.DataFrame()
+    _, id_by_sym_opp = _build_stock_identity_lookup(eq_opp, fund_map)
     if not holdings.empty:
-        eq = holdings[~holdings.apply(is_mutual_fund_row, axis=1)]
+        eq = eq_opp
         direct_eq = eq[eq["asset_class"] == "Direct Equity"]
         unique_eq_count = int(direct_eq["symbol"].nunique())
         for sym_k, grp in eq.groupby("symbol"):
@@ -2251,8 +2394,12 @@ def build_opportunities_data(
         buy_budget = min(25000.0, cap_room)
         buy_qty = max(1, int(buy_budget // cmp_px)) if (opp_kind == "BUY" and cmp_px > 0 and buy_budget >= cmp_px) else 0
 
+        ident_o = id_by_sym_opp.get(sym, {})
         evaluated.append({
             "symbol": sym,
+            "company_name": ident_o.get("company_name") or _format_company_name((fund or {}).get("company_name") or (fund or {}).get("scr_company_name"), sym),
+            "isin": ident_o.get("isin") or str((fund or {}).get("isin") or "").strip().upper(),
+            "broker_symbol": ident_o.get("broker_symbol") or sym,
             "cmp": round(cmp_px, 2),
             "target_price": round(target_price, 2),
             "mos_pct": round(mos_pct, 1) if mos_pct is not None else None,

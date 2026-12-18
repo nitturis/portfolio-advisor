@@ -19,7 +19,11 @@ from src.ingest.fundamentals import (
 SAMPLE_QUOTE_WEAK = {
     "equityResponse": [
         {
-            "metaData": {"closePrice": 263.1},
+            "metaData": {
+                "closePrice": 263.1,
+                "companyName": "Bajaj Electricals Limited",
+                "isinCode": "INE193E01025",
+            },
             "tradeInfo": {
                 "lastPrice": 264.5,
                 "deliveryToTradedQuantity": 47.3,
@@ -61,6 +65,8 @@ class FundamentalsTests(unittest.TestCase):
         self.assertAlmostEqual(parsed["delivery_pct"], 47.3)
         self.assertAlmostEqual(parsed["mcap_cr"], 3037.0)
         self.assertLess(parsed["pct_from_52w_high"], -45.0)
+        self.assertEqual(parsed["company_name"], "Bajaj Electricals Limited")
+        self.assertEqual(parsed["isin"], "INE193E01025")
 
     def test_parse_nse_xbrl_shareholding(self):
         shp = parse_nse_xbrl_shareholding(SAMPLE_XBRL_CUR)
@@ -141,6 +147,7 @@ class FundamentalsTests(unittest.TestCase):
 
     def test_parse_screener_html_and_bank_exemption(self):
         sample_html = """
+        <h1>Infosys Ltd</h1>
         <ul>
           <li><span class="name">Current Price</span><span class="number">1,200</span></li>
           <li><span class="name">Book Value</span><span class="number">400</span></li>
@@ -161,6 +168,7 @@ class FundamentalsTests(unittest.TestCase):
         </table></section>
         """
         scr = parse_screener_html(sample_html)
+        self.assertEqual(scr["scr_company_name"], "Infosys Ltd")
         self.assertAlmostEqual(scr["roce"], 33.2)
         self.assertAlmostEqual(scr["book_value"], 400.0)
         self.assertAlmostEqual(scr["pb"], 3.0)

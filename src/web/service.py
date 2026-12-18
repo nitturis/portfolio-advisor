@@ -92,6 +92,8 @@ _REFRESH_LOCK = threading.Lock()
 
 def classify_inbox_filename(name: str) -> str:
     lower = name.lower()
+    if "portfolioeqtsummary" in lower and lower.endswith(".csv"):
+        return "ICICI Direct Equity Summary (Names & ISIN)"
     if "portfolioeqtall" in lower and (lower.endswith(".xls") or lower.endswith(".xlsx")):
         return "ICICI Equity Transaction Ledger"
     if "eqportfolio" in lower and lower.endswith(".csv"):
@@ -432,8 +434,8 @@ def _build_segment_details(
     """Build per-segment Stock, Mutual Fund, ETF, FD, and Govt/Property holding details for Overview."""
     details: dict[str, list[dict]] = {}
 
-    stock_act_by_key: dict[tuple[str, str], tuple[str, str, str]] = {}
-    stock_act_by_sym: dict[str, tuple[str, str, str]] = {}
+    stock_act_by_key: dict[tuple[str, str], tuple[str, str, str, dict]] = {}
+    stock_act_by_sym: dict[str, tuple[str, str, str, dict]] = {}
     quant_by_sym = {
         str(p.get("symbol") or "").upper(): (p.get("quant_eval") or {})
         for p in (stocks.get("pre_exit_prompts") or [])
@@ -457,15 +459,25 @@ def _build_segment_details(
             else:
                 lbl = "HOLD"
             href = f"/ai-audit?symbol={sym}#ai-res-{sym}" if sym in quant_by_sym else f"/stocks?action={'INVEST' if ak == 'BUY' else ak}"
-            stock_act_by_key[(sym, brk)] = (ak, lbl, href)
-            stock_act_by_sym.setdefault(sym, (ak, lbl, href))
+            meta = {
+                "company_name": str(r.get("company_name") or sym),
+                "isin": str(r.get("isin") or ""),
+                "broker_symbol": str(r.get("broker_symbol") or sym),
+            }
+            stock_act_by_key[(sym, brk)] = (ak, lbl, href, meta)
+            stock_act_by_sym.setdefault(sym, (ak, lbl, href, meta))
 
     for ca in (stocks.get("cross_accounts") or []):
         sym = str(ca.get("symbol") or "").upper()
         ak = str(ca.get("action_kind") or "HOLD")
         lbl = str(ca.get("action") or "HOLD")
         href = f"/ai-audit?symbol={sym}#ai-res-{sym}" if sym in quant_by_sym else "/stocks#cross-account"
-        stock_act_by_sym.setdefault(sym, (ak, lbl, href))
+        meta = {
+            "company_name": str(ca.get("company_name") or sym),
+            "isin": str(ca.get("isin") or ""),
+            "broker_symbol": str(ca.get("broker_codes_str") or ca.get("broker_symbol") or sym),
+        }
+        stock_act_by_sym.setdefault(sym, (ak, lbl, href, meta))
 
     mf_by_key = {
         (str(m.get("name") or "").upper(), str(m.get("broker") or "")): m
@@ -500,18 +512,26 @@ def _build_segment_details(
                 sub = f"{plan} · {brk}" if plan else brk
                 disp_name = name
                 kind_tag = "MF"
+                isin_v = str(r.get("isin") or "").strip().upper()
+                bsym_v = sym
             else:
-                ak, rec_lbl, href = stock_act_by_key.get((sym, brk)) or stock_act_by_sym.get(sym) or ("HOLD", "HOLD", "/stocks")
+                ak, rec_lbl, href, meta = stock_act_by_key.get((sym, brk)) or stock_act_by_sym.get(sym) or ("HOLD", "HOLD", "/stocks", {})
                 if ac in ("Equity ETF / Index", "Gold & Silver"):
                     href = "/mutual-funds" if ac == "Gold & Silver" or "ETF" in ac else "/stocks"
                     kind_tag = "ETF"
                 else:
                     kind_tag = "Stock"
-                sub = f"{brk} · {kind_tag}"
-                disp_name = sym or name
+                isin_v = str(meta.get("isin") or r.get("isin") or "").strip().upper()
+                bsym_v = str(meta.get("broker_symbol") or r.get("broker_symbol") or sym)
+                disp_name = str(meta.get("company_name") or (name if name.upper() != sym else sym))
+                code_info = f"NSE: {sym}" + (f" · Broker: {bsym_v}" if bsym_v and bsym_v != sym and ":" not in bsym_v else (f" · {bsym_v}" if ":" in bsym_v else ""))
+                sub = f"{brk} · {code_info}"
 
             details.setdefault(ac, []).append({
                 "name": disp_name,
+                "symbol": sym,
+                "broker_symbol": bsym_v if not is_mf else "",
+                "isin": isin_v if isin_v not in ("NONE", "NAN") else "",
                 "sub": sub,
                 "kind": kind_tag,
                 "qty": round(qty, 3 if is_mf else 0),

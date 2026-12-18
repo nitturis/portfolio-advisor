@@ -25,18 +25,101 @@ def classify_etf_or_stock(symbol: str, asset_type: str = "Stock") -> str:
     return asset_type
 
 
-def load_icici_equity(inbox_dir: str) -> pd.DataFrame:
-    files = sorted(glob.glob(os.path.join(inbox_dir, "*Eqportfolio*.csv")))
+def load_icici_equity_summary(inbox_dir: str) -> pd.DataFrame:
+    """Load ICICI Direct `*PortFolioEqtSummary*.csv` containing short Stock Symbol, Company Name & ISIN."""
+    files = sorted(glob.glob(os.path.join(inbox_dir, "*PortFolioEqtSummary*.csv")))
     if not files:
         return pd.DataFrame()
     df = pd.read_csv(files[-1])
+    df.columns = [str(c).strip() for c in df.columns]
+    if "Stock Symbol" not in df.columns:
+        return pd.DataFrame()
+    df = df.dropna(subset=["Stock Symbol"]).copy()
+    return pd.DataFrame({
+        "icici_code": df["Stock Symbol"].astype(str).str.strip().str.upper(),
+        "company_name": df.get("Company Name", "").fillna("").astype(str).str.strip(),
+        "isin": df.get("ISIN Code", "").fillna("").astype(str).str.strip().str.upper(),
+        "qty": pd.to_numeric(df.get("Qty", 0), errors="coerce").fillna(0.0),
+        "avg_price": pd.to_numeric(df.get("Average Cost Price", 0), errors="coerce").fillna(0.0),
+        "current_price": pd.to_numeric(df.get("Current Market Price", 0), errors="coerce").fillna(0.0),
+        "invested_value": pd.to_numeric(df.get("Value At Cost", 0), errors="coerce").fillna(0.0),
+        "current_value": pd.to_numeric(df.get("Value At Market Price", 0), errors="coerce").fillna(0.0),
+        "unrealized_pnl": pd.to_numeric(df.get("Unrealized Profit/Loss", 0), errors="coerce").fillna(0.0),
+    }).reset_index(drop=True)
+
+
+def load_icici_equity(inbox_dir: str) -> pd.DataFrame:
+    files = sorted(glob.glob(os.path.join(inbox_dir, "*Eqportfolio*.csv")))
+    sum_df = load_icici_equity_summary(inbox_dir)
+    if not files:
+        if sum_df.empty:
+            return pd.DataFrame()
+        return pd.DataFrame({
+            "broker": "ICICI Direct",
+            "symbol": sum_df["icici_code"],
+            "broker_symbol": sum_df["icici_code"],
+            "name": sum_df["company_name"].where(sum_df["company_name"] != "", sum_df["icici_code"]),
+            "isin": sum_df["isin"].replace("", None),
+            "asset_class": sum_df["icici_code"].apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),
+            "plan_type": "N/A",
+            "qty": sum_df["qty"],
+            "avg_price": sum_df["avg_price"],
+            "current_price": sum_df["current_price"],
+            "invested_value": sum_df["invested_value"],
+            "current_value": sum_df["current_value"],
+            "unrealized_pnl": sum_df["unrealized_pnl"],
+            "xirr_pct": None,
+        })
+
+    df = pd.read_csv(files[-1])
     df.columns = df.columns.str.strip()
+    syms = df["Symbol"].astype(str).str.strip().str.upper()
+
+    broker_syms: list[str] = list(syms)
+    full_names: list[str] = list(syms)
+    isins: list[str | None] = [None] * len(syms)
+
+    if not sum_df.empty:
+        used_idx: set[int] = set()
+        if len(df) == len(sum_df):
+            # ICICI exports both Eqportfolio and PortFolioEqtSummary sorted identically by Company Name
+            for idx in range(len(syms)):
+                sr = sum_df.iloc[idx]
+                broker_syms[idx] = str(sr["icici_code"]).strip().upper() or syms.iloc[idx]
+                full_names[idx] = str(sr["company_name"]).strip() or syms.iloc[idx]
+                isin_v = str(sr["isin"]).strip().upper()
+                isins[idx] = isin_v if isin_v else None
+                used_idx.add(idx)
+        else:
+            code_to_idx = {str(r["icici_code"]).upper(): i for i, r in sum_df.iterrows()}
+            for idx, sym in enumerate(syms):
+                match_i = code_to_idx.get(sym)
+                if match_i is None:
+                    q_row = float(pd.to_numeric(df["Qty"].iloc[idx], errors="coerce") or 0)
+                    cands = [
+                        i for i, r in sum_df.iterrows()
+                        if i not in used_idx and q_row > 0 and abs(float(r["qty"]) - q_row) < 1e-3
+                    ]
+                    if len(cands) == 1:
+                        match_i = cands[0]
+                    elif len(cands) > 1:
+                        a_row = float(pd.to_numeric(df["Avg.Price"].iloc[idx], errors="coerce") or 0)
+                        match_i = min(cands, key=lambda i: abs(float(sum_df.iloc[i]["avg_price"]) - a_row))
+                if match_i is not None:
+                    used_idx.add(match_i)
+                    sr = sum_df.iloc[match_i]
+                    broker_syms[idx] = str(sr["icici_code"]).strip().upper() or sym
+                    full_names[idx] = str(sr["company_name"]).strip() or sym
+                    isin_v = str(sr["isin"]).strip().upper()
+                    isins[idx] = isin_v if isin_v else None
+
     out = pd.DataFrame({
         "broker": "ICICI Direct",
-        "symbol": df["Symbol"].astype(str).str.strip().str.upper(),
-        "name": df["Symbol"].astype(str).str.strip(),
-        "isin": None,
-        "asset_class": df["Symbol"].apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),
+        "symbol": syms,
+        "broker_symbol": broker_syms,
+        "name": full_names,
+        "isin": isins,
+        "asset_class": syms.apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),
         "plan_type": "N/A",
         "qty": pd.to_numeric(df["Qty"], errors="coerce").fillna(0),
         "avg_price": pd.to_numeric(df["Avg.Price"], errors="coerce").fillna(0),
@@ -119,6 +202,7 @@ def load_zerodha_holdings(inbox_dir: str, profile: dict | None = None) -> pd.Dat
             frames.append(pd.DataFrame({
                 "broker": broker_label,
                 "symbol": eq["Symbol"].astype(str).str.strip().str.upper(),
+                "broker_symbol": eq["Symbol"].astype(str).str.strip().str.upper(),
                 "name": eq["Symbol"].astype(str).str.strip(),
                 "isin": eq["ISIN"].astype(str).str.strip().str.upper(),
                 "asset_class": eq["Symbol"].apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),

@@ -42,6 +42,12 @@ class WebDashboardTests(unittest.TestCase):
                 "BAJAJELEC,92,545.54,264.20,50190,24306,-25884\n"
                 "INFY,20,1400.00,1800.00,28000,36000,8000\n"
             )
+        with open(os.path.join(self.inbox, "1000000001_PortFolioEqtSummary.csv"), "w", encoding="utf-8") as f:
+            f.write(
+                "Stock Symbol,Company Name,ISIN Code,Qty,Average Cost Price,Current Market Price,Change %,Value At Cost,Value At Market Price,Realized Profit/Loss,Unrealized Profit/Loss,Unrealized Profit/Loss %,SLTP,Day Gain/Loss\n"
+                "BAJELE,Bajaj Electricals Ltd,INE193E01025,92,545.54,264.20,0,50190,24306,0,-25884,-51.5,0,0\n"
+                "INFTEC,Infosys Ltd,INE009A01021,20,1400.00,1800.00,0,28000,36000,0,8000,28.5,0,0\n"
+            )
 
         self.profile_path = os.path.join(self.tmp.name, "profile.json")
         with open(self.profile_path, "w", encoding="utf-8") as f:
@@ -163,6 +169,9 @@ class WebDashboardTests(unittest.TestCase):
         self.assertEqual(st1, 200)
         self.assertIn("1. Portfolio Overview, Inbox &amp; Goal Plan", page1)
         self.assertIn("1000000001_Eqportfolio.csv", page1)
+        self.assertIn("1000000001_PortFolioEqtSummary.csv", page1)
+        self.assertIn("Bajaj Electricals Ltd", page1)
+        self.assertIn("INE193E01025", page1)
         self.assertIn("65% Aggressive Hybrid + 35% Corporate Bond/Debt", page1)
         self.assertIn('id="alloc-pie-svg"', page1)
         self.assertIn('class="pie-slice"', page1)
@@ -187,6 +196,13 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("https://kite.zerodha.com/connect/basket", page2)
         self.assertIn("https://secure.icicidirect.com", page2)
         self.assertIn("BAJAJELEC", page2)
+        self.assertIn("Bajaj Electricals Ltd", page2)
+        self.assertIn("ICICI: BAJELE", page2)
+        self.assertIn('data-isin="INE193E01025"', page2)
+        self.assertIn('title="ISIN: INE193E01025"', page2)
+        self.assertIn("Infosys Ltd", page2)
+        self.assertIn("ICICI: INFTEC", page2)
+        self.assertIn('data-isin="INE009A01021"', page2)
         self.assertIn("executeIciciOrder('BAJAJELEC', 'SELL', 92", page2)
         self.assertIn("Buy Rs.", page2)
         self.assertIn("Inv:", page2)
@@ -194,6 +210,11 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("Pre-Exit AI Verification Prompts", page2)
         self.assertIn("AI: SELL", page2)
         self.assertIn("/ai-audit#ai-res-BAJAJELEC", page2)
+        _, page4 = self._get("/ai-audit")
+        self.assertIn("Bajaj Electricals Ltd", page4)
+        self.assertIn("ICICI: BAJELE", page4)
+        self.assertIn('data-isin="INE193E01025"', page4)
+        self.assertIn('title="ISIN: INE193E01025"', page4)
         self.assertLess(page2.index("A. Tax-Loss Harvesting"), page2.index("B. Non-Loss Micro-Positions"))
         self.assertLess(page2.index("B. Non-Loss Micro-Positions"), page2.index("C. Core Stock &amp; ETF Positions"))
         self.assertLess(page2.index("C. Core Stock &amp; ETF Positions"), page2.index("D. Cross-Account Holdings"))
@@ -258,7 +279,8 @@ class WebDashboardTests(unittest.TestCase):
         st_api, api_body = self._get("/api/portfolio")
         self.assertEqual(st_api, 200)
         parsed = json.loads(api_body)
-        self.assertEqual(len(parsed["inbox_files"]), 2)
+        self.assertEqual(len(parsed["inbox_files"]), 3)
+        self.assertIn("ICICI Direct Equity Summary (Names & ISIN)", [f["kind"] for f in parsed["inbox_files"]])
         self.assertFalse(parsed["stocks"]["empty"])
 
     def test_multipart_inbox_upload_saves_valid_and_rejects_bad_ext(self) -> None:

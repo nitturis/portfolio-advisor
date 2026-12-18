@@ -27,6 +27,56 @@ def _badge_for_action(action_kind: str, label: str) -> str:
     return f'<span class="badge {cls}">{_e(label)}</span>'
 
 
+def _stock_search_blob(
+    symbol: str,
+    company_name: str = "",
+    broker_symbol: str = "",
+    isin: str = "",
+    extra_codes: str = "",
+) -> str:
+    parts = [symbol or "", company_name or "", broker_symbol or "", isin or "", extra_codes or ""]
+    return " ".join(p.strip().upper() for p in parts if p and str(p).strip())
+
+
+def _render_stock_title(
+    symbol: str,
+    company_name: str = "",
+    broker_symbol: str = "",
+    isin: str = "",
+    extra_codes: str = "",
+    broker: str = "",
+    subtitle: str = "",
+) -> str:
+    """Render full company name + NSE & broker-specific short symbols + ISIN hover tooltip."""
+    sym = str(symbol or "").strip()
+    comp = str(company_name or "").strip()
+    bsym = str(broker_symbol or "").strip()
+    isin_s = str(isin or "").strip()
+    xcodes = str(extra_codes or "").strip()
+    sub_s = str(subtitle or "").strip()
+
+    disp_name = comp or sym
+    isin_attrs = f' class="has-isin" data-isin="{_e(isin_s)}" title="ISIN: {_e(isin_s)}"' if isin_s else ""
+    name_html = f'<strong{isin_attrs}>{_e(disp_name)}</strong>'
+
+    code_pills = [f'<span class="code-pill"{isin_attrs}>NSE: {_e(sym)}</span>']
+    if xcodes:
+        code_pills.append(f'<span class="code-pill code-pill-broker">{_e(xcodes)}</span>')
+    elif bsym:
+        b_low = str(broker or "").lower()
+        brk_tag = "ICICI" if "icici" in b_low else ("Kite" if "zerodha" in b_low else "Broker")
+        code_pills.append(f'<span class="code-pill code-pill-broker">{brk_tag}: {_e(bsym)}</span>')
+
+    sub_html = f'<div class="muted">{_e(sub_s)}</div>' if sub_s else ""
+    return (
+        f'<div class="stock-title-wrap">'
+        f'{name_html}'
+        f'<div class="stock-codes">{"".join(code_pills)}</div>'
+        f'{sub_html}'
+        f'</div>'
+    )
+
+
 def _badge_for_verdict(verdict: str, symbol: str = "", summary: str = "") -> str:
     u = str(verdict).upper()
     if "OUTPERFORMER" in u or "STRONG" in u or "KEEP" in u or "QUALITY DIP" in u:
@@ -625,6 +675,51 @@ tr.alloc-row.active td { background: #eff6ff; }
   background: #f8fafc;
 }
 .sig-explain-box.focused { border-color: var(--accent); background: var(--accent-soft); }
+.stock-title-wrap { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.stock-codes { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.code-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: #334155;
+  border: 1px solid var(--border);
+}
+.code-pill-broker {
+  background: #eef2ff;
+  color: #3730a3;
+  border-color: #c7d2fe;
+}
+.has-isin {
+  position: relative;
+  cursor: help;
+  text-decoration: underline dotted #94a3b8;
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .has-isin:hover::after,
+  .has-isin:focus-visible::after {
+    content: "ISIN: " attr(data-isin);
+    position: absolute;
+    left: calc(100% + 6px);
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 60;
+    background: #0f172a;
+    color: #f8fafc;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 8px;
+    border-radius: 6px;
+    white-space: nowrap;
+    box-shadow: 0 8px 18px rgba(15, 23, 42, .22);
+    pointer-events: none;
+  }
+}
 
 @media (max-width: 1366px) {
   .topbar-inner { padding: 6px 14px; }
@@ -1289,9 +1384,11 @@ def render_overview_page(data: dict) -> str:
         badge_act = "INVEST" if ak == "BUY" else ak
         pnl_cls = "pos" if float(it.get("pnl") or 0) >= 0 else "neg"
         q_str = f"{it['qty']:,.3f}".rstrip("0").rstrip(".") if isinstance(it.get("qty"), float) else str(it.get("qty", 1))
+        isin_s = str(it.get("isin") or "").strip()
+        isin_attr = f' class="has-isin" data-isin="{_e(isin_s)}" title="ISIN: {_e(isin_s)}"' if isin_s else ""
         init_seg_rows_list.append(
             f'<tr style="cursor:pointer" onclick="window.location.href=\'{_e(it["href"])}\'">'
-            f'<td><strong>{_e(it["name"])}</strong><div class="muted">{_e(it["sub"])}</div></td>'
+            f'<td><strong{isin_attr}>{_e(it["name"])}</strong><div class="muted">{_e(it["sub"])}</div></td>'
             f'<td class="num">{_e(q_str)}<div class="muted">Buy Rs. {float(it["avg_price"]):,.1f} / Cur {float(it["ltp"]):,.1f}</div></td>'
             f'<td class="num">{_inr(it["invested"])}</td>'
             f'<td class="num"><strong>{_inr(it["val"])}</strong></td>'
@@ -1663,8 +1760,10 @@ def render_overview_page(data: dict) -> str:
         const curP = Number(it.ltp || 0).toLocaleString('en-IN', {{ minimumFractionDigits: 1, maximumFractionDigits: 1 }});
         const pct = Number(it.pnl_pct || 0).toFixed(1);
         const pctStr = (Number(it.pnl_pct || 0) >= 0 ? '+' : '') + pct + '%';
+        const isin = String(it.isin || '').trim();
+        const isinAttr = isin ? ` class="has-isin" data-isin="${{_escHtml(isin)}}" title="ISIN: ${{_escHtml(isin)}}"` : '';
         return `<tr style="cursor:pointer" onclick="window.location.href='${{_escHtml(h)}}'">` +
-          `<td><strong>${{_escHtml(it.name)}}</strong><div class="muted">${{_escHtml(it.sub)}}</div></td>` +
+          `<td><strong${{isinAttr}}>${{_escHtml(it.name)}}</strong><div class="muted">${{_escHtml(it.sub)}}</div></td>` +
           `<td class="num">${{_escHtml(it.qty)}}<div class="muted">Buy Rs. ${{avgP}} / Cur ${{curP}}</div></td>` +
           `<td class="num">${{_fmtInrJs(it.invested)}}</td>` +
           `<td class="num"><strong>${{_fmtInrJs(it.val)}}</strong></td>` +
@@ -1783,9 +1882,19 @@ def render_stocks_page(data: dict) -> str:
         amt_txt = _inr(p["sell_amt"]) if p["sell_qty"] > 0 else f"Hold (opt. trim {p['part_qty']} sh)"
         cross_tax = f'<div class="muted">FIFO: {_e(p["tax_lot_note"])}</div>' if p.get("tax_lot_note") else ""
         ai_chip = _render_ai_gist_chip(p.get("ai_verdict"), sym)
+        sym_html = _render_stock_title(
+            sym,
+            company_name=p.get("company_name", ""),
+            broker_symbol=p.get("broker_symbol", ""),
+            isin=p.get("isin", ""),
+            extra_codes=p.get("broker_codes_str", ""),
+        )
+        s_blob = _stock_search_blob(
+            sym, p.get("company_name", ""), p.get("broker_symbol", ""), p.get("isin", ""), p.get("broker_codes_str", "")
+        )
         cross_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{bucket_tag}">'
-            f'<td><strong>{_e(sym)}</strong>{cross_tax}</td>'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{bucket_tag}">'
+            f'<td>{sym_html}{cross_tax}</td>'
             f'<td>{_e(p["s_str"])}</td>'
             f'<td>{_e(p["w_str"])}</td>'
             f'<td>{_badge_for_action(act_kind, p["action"])}</td>'
@@ -1817,9 +1926,17 @@ def render_stocks_page(data: dict) -> str:
         inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
         pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
         rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">View Recommendation ↗</a></div>'
+        sym_html = _render_stock_title(
+            sym,
+            company_name=r.get("company_name", ""),
+            broker_symbol=r.get("broker_symbol", ""),
+            isin=r.get("isin", ""),
+            broker=r.get("broker", ""),
+        )
+        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""))
         loss_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
-            f'<td><strong>{_e(sym)}</strong></td>'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<td>{sym_html}</td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
             f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
             f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
@@ -1849,9 +1966,17 @@ def render_stocks_page(data: dict) -> str:
         inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
         pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
         rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">View Recommendation ↗</a></div>'
+        sym_html = _render_stock_title(
+            sym,
+            company_name=r.get("company_name", ""),
+            broker_symbol=r.get("broker_symbol", ""),
+            isin=r.get("isin", ""),
+            broker=r.get("broker", ""),
+        )
+        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""))
         micro_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
-            f'<td><strong>{_e(sym)}</strong></td>'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<td>{sym_html}</td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
             f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
             f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
@@ -1885,9 +2010,18 @@ def render_stocks_page(data: dict) -> str:
         inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
         pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
         rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">Final Recommendation ↗</a></div>'
+        sym_html = _render_stock_title(
+            sym,
+            company_name=r.get("company_name", ""),
+            broker_symbol=r.get("broker_symbol", ""),
+            isin=r.get("isin", ""),
+            broker=r.get("broker", ""),
+            subtitle=r["asset"],
+        )
+        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""))
         core_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-action="{act_kind}" data-pan="{pan_tag}">'
-            f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(r["asset"])}</div></td>'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<td>{sym_html}</td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
             f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
             f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
@@ -1954,7 +2088,7 @@ def render_stocks_page(data: dict) -> str:
         <button type="button" class="filter-pill pan-pill active" onclick="setPanFilter('ALL', this)">All PANs</button>
         <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Self', this)">Self PAN</button>
         <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Spouse', this)">Spouse PAN</button>
-        <input id="sym-search" class="input-sm" type="search" placeholder="Search stock symbol..." oninput="applyStockFilters()">
+        <input id="sym-search" class="input-sm" type="search" placeholder="Search symbol, company, broker code, ISIN..." oninput="applyStockFilters()">
       </div>
     </div>
 
@@ -2060,12 +2194,12 @@ def render_stocks_page(data: dict) -> str:
     function applyStockFilters() {
       const q = (document.getElementById('sym-search')?.value || '').trim().toUpperCase();
       document.querySelectorAll('tr.stock-row').forEach(row => {
-        const sym = (row.dataset.symbol || '').toUpperCase();
+        const hay = (row.dataset.search || row.dataset.symbol || '').toUpperCase();
         const act = row.dataset.action || '';
         const pan = row.dataset.pan || '';
         const matchAct = window.__actFilter === 'ALL' || act === window.__actFilter;
         const matchPan = window.__panFilter === 'ALL' || pan === window.__panFilter;
-        const matchQ = !q || sym.includes(q);
+        const matchQ = !q || hay.includes(q);
         row.style.display = (matchAct && matchPan && matchQ) ? '' : 'none';
       });
     }
@@ -2332,10 +2466,26 @@ def render_ai_audit_page(data: dict) -> str:
         )
 
         is_mismatch = "1" if c_kind in ("HEDGED_RESOLVED", "QUANT_OVERRIDE", "QUANT_OVERRIDE_HOLD", "CORE_CONFLICT") else "0"
+        ai_sym_html = _render_stock_title(
+            sym,
+            company_name=hold_info.get("company_name", ""),
+            broker_symbol=hold_info.get("broker_symbol", ""),
+            isin=hold_info.get("isin", ""),
+            extra_codes=hold_info.get("broker_codes_str", ""),
+            broker=hold_info.get("broker", ""),
+            subtitle=p["act"],
+        )
+        ai_s_blob = _stock_search_blob(
+            sym,
+            hold_info.get("company_name", ""),
+            hold_info.get("broker_symbol", ""),
+            hold_info.get("isin", ""),
+            hold_info.get("broker_codes_str", ""),
+        )
         rows_html.append(
-            f'<tr class="ai-row" data-symbol="{_e(sym)}" data-fresh="{freshness_state}" '
+            f'<tr class="ai-row" data-symbol="{_e(sym)}" data-search="{_e(ai_s_blob)}" data-fresh="{freshness_state}" '
             f'data-qkind="{_e(q_kind)}" data-mismatch="{is_mismatch}">'
-            f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(p["act"])}</div></td>'
+            f'<td>{ai_sym_html}</td>'
             f'<td class="sig">{_render_signal_pills(sym, p["act"], p["sig_sum"])}</td>'
             f'<td><div>{_e(p["prompt"])}</div>{quant_box}{v_html}</td>'
             f'<td>{hold_meta}{trade_badge}{exec_btns}{dec_btns}{dec_status_html}'
@@ -2361,16 +2511,29 @@ def render_ai_audit_page(data: dict) -> str:
         f"Validated Hold: {out_sum.get('validated_hold_count', 0)} · "
         f"False SELL Risk: {out_sum.get('false_sell_risk_count', 0)}"
     )
-    dec_rows_html = "".join(
-        f'<tr><td>{_e(d.get("as_of"))}</td><td><strong>{_e(d.get("symbol"))}</strong></td>'
-        f'<td>{_badge_for_action("HOLD" if d.get("decision") == "APPROVED" else "SELL" if d.get("decision") == "EXECUTED" else "TRIM", d.get("decision"))}</td>'
-        f'<td>{_e(d.get("call"))}</td><td>{_e(d.get("score"))} / {_e(d.get("coverage_pct"))}%</td>'
-        f'<td class="num">{_inr(d.get("price", 0))}</td>'
-        f'<td class="num">{_inr(d.get("current_price", d.get("price", 0)))}</td>'
-        f'<td class="num {_e(d.get("outcome_cls", ""))}">{_e(d.get("outcome_verdict", "-"))}</td>'
-        f'<td class="num">{_e(d.get("qty", 0))}</td><td>{_e(d.get("tax_bucket"))}</td></tr>'
-        for d in reversed(dec_hist[-30:])
-    ) or '<tr><td colspan="10" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'
+    dec_id_map = {str(p.get("symbol") or ""): (p.get("holding") or {}) for p in pre_exit_list}
+    dec_rows_list = []
+    for d in reversed(dec_hist[-30:]):
+        dsym = str(d.get("symbol") or "")
+        dh = dec_id_map.get(dsym) or {}
+        dsym_html = _render_stock_title(
+            dsym,
+            company_name=dh.get("company_name", ""),
+            broker_symbol=dh.get("broker_symbol", ""),
+            isin=dh.get("isin", ""),
+            extra_codes=dh.get("broker_codes_str", ""),
+            broker=dh.get("broker", ""),
+        )
+        dec_rows_list.append(
+            f'<tr><td>{_e(d.get("as_of"))}</td><td>{dsym_html}</td>'
+            f'<td>{_badge_for_action("HOLD" if d.get("decision") == "APPROVED" else "SELL" if d.get("decision") == "EXECUTED" else "TRIM", d.get("decision"))}</td>'
+            f'<td>{_e(d.get("call"))}</td><td>{_e(d.get("score"))} / {_e(d.get("coverage_pct"))}%</td>'
+            f'<td class="num">{_inr(d.get("price", 0))}</td>'
+            f'<td class="num">{_inr(d.get("current_price", d.get("price", 0)))}</td>'
+            f'<td class="num {_e(d.get("outcome_cls", ""))}">{_e(d.get("outcome_verdict", "-"))}</td>'
+            f'<td class="num">{_e(d.get("qty", 0))}</td><td>{_e(d.get("tax_bucket"))}</td></tr>'
+        )
+    dec_rows_html = "".join(dec_rows_list) or '<tr><td colspan="10" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'
 
     body = f"""
     <div class="page-header">
@@ -2438,7 +2601,7 @@ def render_ai_audit_page(data: dict) -> str:
         <button type="button" class="filter-pill" data-fkey="PENDING" onclick="setAiFilter('PENDING', this)">Pending ({pending_cnt})</button>
       </div>
       <div>
-        <input id="ai-sym-search" class="input-sm" type="search" placeholder="Search symbol..." oninput="applyAiFilters()">
+        <input id="ai-sym-search" class="input-sm" type="search" placeholder="Search symbol, company, broker code, ISIN..." oninput="applyAiFilters()">
       </div>
     </div>
 
@@ -2493,7 +2656,7 @@ def render_ai_audit_page(data: dict) -> str:
     function applyAiFilters() {
       const q = (document.getElementById('ai-sym-search')?.value || '').trim().toUpperCase();
       document.querySelectorAll('tr.ai-row').forEach(row => {
-        const sym = (row.dataset.symbol || '').toUpperCase();
+        const hay = (row.dataset.search || row.dataset.symbol || '').toUpperCase();
         const st = row.dataset.fresh || 'PENDING';
         const qkind = row.dataset.qkind || '';
         const mismatch = row.dataset.mismatch || '0';
@@ -2503,7 +2666,7 @@ def render_ai_audit_page(data: dict) -> str:
         else if (f === 'SELL' || f === 'TRIM' || f === 'VERIFY' || f === 'HOLD') matchSt = (qkind === f);
         else if (f === 'MISMATCH') matchSt = (mismatch === '1');
         else matchSt = (st === f);
-        const matchQ = !q || sym.includes(q);
+        const matchQ = !q || hay.includes(q);
         row.style.display = (matchSt && matchQ) ? '' : 'none';
       });
     }
@@ -3599,9 +3762,16 @@ def render_opportunities_page(data: dict) -> str:
             )
         )
         v_obj = verif_map.get(sym)
+        opp_sym_html = _render_stock_title(
+            sym,
+            company_name=r.get("company_name", ""),
+            broker_symbol=r.get("broker_symbol", ""),
+            isin=r.get("isin", ""),
+            subtitle=r["thesis"] or "-",
+        )
         rows_html.append(
             f'<tr class="opp-row" data-symbol="{_e(sym)}" data-kind="{_e(okind)}">'
-            f'<td><strong>{_e(sym)}</strong><div class="muted">{_e(r["thesis"] or "-")}</div></td>'
+            f'<td>{opp_sym_html}</td>'
             f'<td>{px_cell}</td>'
             f'<td>{held_cell}</td>'
             f'<td>{_badge_for_action(badge_kind, f"{r["opp_call"]} ({score}/100)")}</td>'

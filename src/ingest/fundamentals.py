@@ -135,6 +135,8 @@ def parse_nse_quote_json(payload: dict) -> dict:
     sector_pe = _to_float(sec.get("pdSectorPe"))
 
     return {
+        "company_name": str(meta.get("companyName") or "").strip(),
+        "isin": str(meta.get("isinCode") or meta.get("isin") or "").strip().upper(),
         "last_price": last_price,
         "pe": symbol_pe if (symbol_pe is not None and symbol_pe > 0) else None,
         "eps_negative": symbol_pe is not None and symbol_pe <= 0,
@@ -199,6 +201,11 @@ def parse_screener_html(html: str) -> dict:
     """Parse ROCE, ROE, 10Y/5Y/3Y/TTM Sales & Profit growth, D/E, and FCF from Screener HTML."""
     if not html or "ROCE" not in html or "No consolidated" in html:
         return {}
+
+    h1_m = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.S)
+    scr_company_name = ""
+    if h1_m:
+        scr_company_name = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h1_m.group(1))).strip()
 
     ratios = re.findall(
         r'<li[^>]*>\s*<span class="name">\s*(.*?)\s*</span>.*?<span class="number">(.*?)</span>',
@@ -266,6 +273,7 @@ def parse_screener_html(html: str) -> dict:
     pb = round(cp / bv, 2) if (cp is not None and bv is not None and bv > 0) else None
 
     return {
+        "scr_company_name": scr_company_name,
         "roce": _extract_num(rmap.get("ROCE")),
         "roe": _extract_num(rmap.get("ROE")),
         "scr_pe": _extract_num(rmap.get("Stock P/E")),
