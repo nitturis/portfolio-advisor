@@ -451,6 +451,7 @@ def load_portfolio_dashboard(
         fds=fds,
         stocks_data=stocks,
         price_map=price_map,
+        sell_proceeds_est=sell_proceeds_est,
     )
     summary["segment_details"] = _build_segment_details(
         holdings=holdings,

@@ -1484,6 +1484,7 @@ def _build_sip_deployment_plan(
     stocks_data: dict | None = None,
     etf_liquidity: dict[str, dict] | None = None,
     price_map: dict[str, float] | None = None,
+    sell_proceeds_est: float = 0.0,
 ) -> tuple[list[dict], dict]:
     """Build concrete Goal SIP allocations, existing Stock/MF SIP audit, and current-price order schedule."""
     px_map: dict[str, float] = {str(k).upper(): float(v) for k, v in (price_map or {}).items() if v}
@@ -1559,6 +1560,8 @@ def _build_sip_deployment_plan(
     debt_1 = _pick_mf(usable_debt_mfs, "HDFC Corporate Bond Fund - Direct Plan")
     nifty_etf = _pick_etf("NIFTYBEES", note="Nifty 50 Core ETF (Limit near iNAV)")
     mid_etf = _pick_etf("MID150BEES", note="Nifty Midcap 150 ETF (Limit near iNAV)")
+    junior_etf = _pick_etf("JUNIORBEES", note="Nifty Next 50 ETF (Limit near iNAV)")
+    liquid_etf = _pick_etf("LIQUIDCASE", note="Zerodha Nifty 1D Rate Liquid ETF")
 
     # 2. Compute concrete goal SIP legs with current-date NAV/LTP & monthly qty
     allocations: list[dict] = []
@@ -1647,22 +1650,158 @@ def _build_sip_deployment_plan(
         px = item["price"]
         amt = round(item["total_amt"], 0)
         if item["kind"] == "Core ETF" and px > 0:
-            qty = float(max(1, int(round(amt / px))))
+            qty = float(max(0, int(amt // px)))
+            actual_amt = round(qty * px, 2)
             qty_unit = "shares/mo"
         elif px > 0:
+            actual_amt = amt
             qty = round(amt / px, 2)
             qty_unit = "units/mo"
         else:
+            actual_amt = amt
             qty = 0.0
             qty_unit = ""
         new_sip_schedule.append({
             **item,
             "total_amt": amt,
+            "actual_amt": actual_amt,
             "est_qty": qty,
             "qty_unit": qty_unit,
             "goals_str": " · ".join(item["goals"]),
         })
-    new_sip_schedule.sort(key=lambda x: -x["total_amt"])
+    new_sip_schedule.sort(key=lambda x: -x["actual_amt"])
+    monthly_planned_rs = round(sum(x["actual_amt"] for x in new_sip_schedule), 2)
+    monthly_remaining_rs = round(max(0.0, surplus - monthly_planned_rs), 2)
+
+    # 2b. One-Time Buy Plan for Future Kids & Goal Shortfalls Funded by Stock Exits
+    exit_proceeds = round(max(0.0, float(sell_proceeds_est or 0.0)), 0)
+    is_sample_exit = exit_proceeds <= 0.0
+    ot_budget = exit_proceeds if exit_proceeds > 0 else 100000.0
+    kids_rows = [
+        r for r in allocations_raw
+        if any(k in str(r["goal"].get("label") or "").lower() for k in ("child", "kid", "edu", "college", "daughter", "son"))
+    ]
+    target_rows_ot = kids_rows or allocations_raw
+    ot_weights_raw: list[tuple[dict, float]] = []
+    for r in target_rows_ot:
+        g = r["goal"]
+        corp = float(g.get("assigned_corpus") or 0.0)
+        req_s = max(1000.0, float(r.get("req_sip") or 0.0))
+        w = req_s * (1.6 if corp <= 0 else 0.75)
+        ot_weights_raw.append((r, w))
+    tot_w_ot = sum(w for _, w in ot_weights_raw) or 1.0
+
+    ot_items: list[dict] = []
+    ot_goal_boost: dict[str, float] = {}
+    ot_spent = 0.0
+    for g_idx, (r, w) in enumerate(ot_weights_raw):
+        g = r["goal"]
+        yrs_ot = float(r["yrs"])
+        g_lbl = str(g.get("label") or "")
+        is_last_g = g_idx == len(ot_weights_raw) - 1
+        g_budget = max(0.0, ot_budget - ot_spent) if is_last_g else round(ot_budget * w / tot_w_ot, 0)
+
+        if yrs_ot <= 6.0:
+            liq_choice = liquid_etf if liquid_etf["price"] > 0 else debt_1
+            ot_splits = [(0.60, liq_choice), (0.40, core_eq_1)]
+        elif yrs_ot <= 9.0:
+            eq_choice = nifty_etf if nifty_etf["price"] > 0 else core_eq_1
+            ot_splits = [(0.60, eq_choice), (0.40, core_eq_1)]
+        else:
+            m_choice = mid_etf if mid_etf["price"] > 0 else core_eq_2
+            j_choice = junior_etf if junior_etf["price"] > 0 else (nifty_etf if nifty_etf["price"] > 0 else core_eq_1)
+            ot_splits = [(0.55, m_choice), (0.45, j_choice)]
+
+        g_rem = g_budget
+        for s_idx, (sp_pct, inst) in enumerate(ot_splits):
+            is_last_leg = is_last_g and s_idx == len(ot_splits) - 1
+            raw_leg_amt = max(0.0, ot_budget - ot_spent) if is_last_leg else (g_rem if s_idx == len(ot_splits) - 1 else round(g_budget * sp_pct, 0))
+            px = float(inst.get("price") or 0.0)
+            if inst["kind"] == "Core ETF" and px > 0:
+                qty_ot = float(max(0, int(raw_leg_amt // px)))
+                cost_ot = round(qty_ot * px, 2)
+                qty_u = "shares"
+            elif px > 0:
+                cost_ot = round(raw_leg_amt, 0)
+                qty_ot = round(cost_ot / px, 2)
+                qty_u = "units"
+            else:
+                cost_ot = round(raw_leg_amt, 0)
+                qty_ot = 0.0
+                qty_u = ""
+            if cost_ot <= 0 and not is_last_leg:
+                continue
+            ot_spent += cost_ot
+            g_rem = max(0.0, g_rem - cost_ot)
+            ot_goal_boost[g_lbl] = ot_goal_boost.get(g_lbl, 0.0) + cost_ot
+            ot_items.append({
+                "goal": g_lbl,
+                "target_year": g.get("target_year"),
+                "yrs": yrs_ot,
+                "instrument": inst["instrument"],
+                "kind": inst["kind"],
+                "broker": inst["broker"],
+                "pct": int(round(sp_pct * 100)),
+                "price_label": inst["price_label"],
+                "price": px,
+                "est_qty": qty_ot,
+                "qty_unit": qty_u,
+                "actual_cost": cost_ot,
+                "status_note": inst["status_note"],
+            })
+
+    # If leftover > smallest Direct MF or Liquid ETF price, allocate tightly into Core MF/LIQUIDCASE so we sit near budget
+    leftover_ot = round(max(0.0, ot_budget - ot_spent), 2)
+    mf_ot_rows = [it for it in ot_items if it["kind"] == "Direct MF"]
+    if leftover_ot >= 100.0 and mf_ot_rows:
+        top_mf = mf_ot_rows[0]
+        top_mf["actual_cost"] = round(top_mf["actual_cost"] + leftover_ot, 2)
+        if top_mf["price"] > 0:
+            top_mf["est_qty"] = round(top_mf["actual_cost"] / top_mf["price"], 2)
+        ot_goal_boost[top_mf["goal"]] = ot_goal_boost.get(top_mf["goal"], 0.0) + leftover_ot
+        ot_spent = round(ot_spent + leftover_ot, 2)
+        leftover_ot = 0.0
+    elif liquid_etf["price"] > 0 and leftover_ot >= liquid_etf["price"]:
+        add_sh = int(leftover_ot // liquid_etf["price"])
+        if add_sh > 0:
+            add_cost = round(add_sh * liquid_etf["price"], 2)
+            liq_row = next((it for it in ot_items if it["instrument"] == "LIQUIDCASE"), None)
+            if liq_row:
+                liq_row["est_qty"] += add_sh
+                liq_row["actual_cost"] = round(liq_row["actual_cost"] + add_cost, 2)
+                ot_goal_boost[liq_row["goal"]] = ot_goal_boost.get(liq_row["goal"], 0.0) + add_cost
+                ot_spent = round(ot_spent + add_cost, 2)
+                leftover_ot = round(max(0.0, ot_budget - ot_spent), 2)
+
+    ot_spent = round(sum(float(it["actual_cost"]) for it in ot_items), 2)
+    leftover_ot = round(max(0.0, ot_budget - ot_spent), 2)
+
+    ot_goal_summary = []
+    for r in target_rows_ot:
+        g = r["goal"]
+        lbl = str(g.get("label") or "")
+        corp = float(g.get("assigned_corpus") or 0.0)
+        boost = round(ot_goal_boost.get(lbl, 0.0), 0)
+        alloc_mo = next((a["alloc_sip"] for a in allocations if a["label"] == lbl), 0.0)
+        ot_goal_summary.append({
+            "label": lbl,
+            "target_year": g.get("target_year"),
+            "yrs": r["yrs"],
+            "existing_corpus": round(corp, 0),
+            "one_time_boost": boost,
+            "new_corpus": round(corp + boost, 0),
+            "monthly_sip": round(alloc_mo, 0),
+        })
+
+    one_time_plan = {
+        "sell_proceeds_est": round(exit_proceeds, 0),
+        "planning_budget": round(ot_budget, 0),
+        "is_sample_budget": is_sample_exit,
+        "planned_rs": round(ot_spent, 2),
+        "remaining_rs": round(leftover_ot, 2),
+        "items": ot_items,
+        "goal_summary": ot_goal_summary,
+    }
 
     # 3. Audit Existing Stock SIPs (from Ledger) & Existing MF SIPs
     per_sym_ledger = (ledger_stats or {}).get("per_symbol") or {}
@@ -1764,12 +1903,17 @@ def _build_sip_deployment_plan(
     sip_summary = {
         "ref_date": str(ref_date),
         "monthly_surplus": round(surplus, 0),
+        "monthly_planned_rs": monthly_planned_rs,
+        "monthly_remaining_rs": monthly_remaining_rs,
         "freed_stock_sip_amt": round(freed_stock_sip_amt, 0),
         "continue_stock_sip_amt": round(continue_stock_sip_amt, 0),
         "effective_budget": round(surplus + freed_stock_sip_amt, 0),
+        "combined_budget_rs": round(surplus + ot_budget, 0),
+        "combined_planned_rs": round(monthly_planned_rs + ot_spent, 2),
         "existing_stock_sips": existing_stock_sips,
         "existing_mf_sips": existing_mf_sips,
         "new_sip_schedule": new_sip_schedule,
+        "one_time_plan": one_time_plan,
     }
     return allocations, sip_summary
 
@@ -1784,6 +1928,7 @@ def build_mutual_funds_data(
     fds: pd.DataFrame | None = None,
     stocks_data: dict | None = None,
     price_map: dict[str, float] | None = None,
+    sell_proceeds_est: float = 0.0,
 ) -> dict:
     """Compute structured Mutual Funds switch plan, SIP allocation, Varsity audit, and tax playbook."""
     mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
@@ -2173,6 +2318,7 @@ def build_mutual_funds_data(
         stocks_data=stocks_data,
         etf_liquidity=etf_liquidity,
         price_map=price_map,
+        sell_proceeds_est=sell_proceeds_est,
     )
 
     return {

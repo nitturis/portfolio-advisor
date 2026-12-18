@@ -250,21 +250,12 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("setMfBrokerFilter(", page3)
         self.assertIn("badge-broker-icici", page3)
         self.assertIn("badge-broker-zerodha", page3)
-        self.assertIn("<th>Broker / Account</th>", page3)
         self.assertIn("openMfStudyDetail(", page3)
         self.assertIn("id=\"mf-study-1\"", page3)
         self.assertIn("id=\"mf-study-2\"", page3)
         self.assertIn("id=\"mf-empty-row\"", page3)
         self.assertIn("resetMfFilters()", page3)
-        self.assertIn("C.1 Goal-by-Goal Monthly SIP Deployment", page3)
-        self.assertIn("C.2 Consolidated New Monthly Buy Schedule", page3)
-        self.assertIn("C.3 Existing Stock &amp; Mutual Fund SIP Audit", page3)
-        self.assertIn("openC3SipFilter('STOP_PAUSE')", page3)
-        self.assertIn("openC3SipFilter('STOP')", page3)
-        self.assertIn("openC3SipFilter('PAUSE')", page3)
-        self.assertIn("openC3SipFilter('STOCK_CONTINUE')", page3)
-        self.assertIn("openC3SipFilter('MF_CONTINUE')", page3)
-        self.assertIn('id="mf-existing-sips"', page3)
+        self.assertIn('href="/sip-plan"', page3)
         self.assertLess(page3.index('id="mf-consolidated"'), page3.index('data-mfact="ALL"'))
         self.assertGreaterEqual(page3.count("Status &amp; Execute"), 5)
         self.assertLess(
@@ -273,21 +264,48 @@ class WebDashboardTests(unittest.TestCase):
         )
         self.assertLess(
             page3.index("Study 2: B.5 Varsity Risk &amp; Quality Audit"),
-            page3.index("C. Monthly SIP Deployment"),
+            page3.index("C. Passive Core Step-by-Step Upgrade Plan"),
+        )
+        self.assertIn("C.2 Step-by-Step Regular MF → Direct Index / Gold ETF Execution Table", page3)
+        self.assertLess(
+            page3.index("C. Passive Core Step-by-Step Upgrade Plan"),
+            page3.index("D. Fixed Deposit vs. Mutual Fund Execution &amp; Safeguard Plan"),
+        )
+        self.assertIn("D.2 Mandatory Capital Safeguards", page3)
+        self.assertLess(
+            page3.index("D. Fixed Deposit vs. Mutual Fund Execution &amp; Safeguard Plan"),
+            page3.index("E. Tax-Saving Playbook"),
+        )
+
+        st7, page7 = self._get("/sip-plan")
+        self.assertEqual(st7, 200)
+        self.assertIn("7. SIP &amp; Kids Goal Plan", page7)
+        self.assertIn("Budget Fit Check", page7)
+        self.assertIn("A.1 Goal-by-Goal Monthly SIP Deployment", page7)
+        self.assertIn("A.2 Consolidated Monthly Order Schedule", page7)
+        self.assertIn("B.1 Kids Corpus Boost Summary", page7)
+        self.assertIn("B.2 Exact One-Time Buy Orders", page7)
+        self.assertIn("C. Existing Stock &amp; Mutual Fund SIP Audit", page7)
+        self.assertIn('id="mf-existing-sips"', page7)
+        self.assertIn("openC3SipFilter('STOP_PAUSE')", page7)
+        self.assertIn("openC3SipFilter('STOP')", page7)
+        self.assertIn("openC3SipFilter('PAUSE')", page7)
+        self.assertIn("openC3SipFilter('STOCK_CONTINUE')", page7)
+        self.assertIn("openC3SipFilter('MF_CONTINUE')", page7)
+        self.assertIn("D. Demat ETF Execution Rules", page7)
+        self.assertIn("<th>Broker / Account</th>", page7)
+        self.assertIn("filterDematEtfs(", page7)
+        self.assertLess(
+            page7.index("A. Monthly SIP Deployment"),
+            page7.index("B. One-Time Kids Target Lumpsum Buy Plan"),
         )
         self.assertLess(
-            page3.index("C. Monthly SIP Deployment"),
-            page3.index("D. Passive Core &amp; ETF Step-by-Step Execution Plan"),
+            page7.index("B. One-Time Kids Target Lumpsum Buy Plan"),
+            page7.index("C. Existing Stock &amp; Mutual Fund SIP Audit"),
         )
-        self.assertIn("D.2 Step-by-Step Regular MF → Direct Index / Gold ETF Execution Table", page3)
         self.assertLess(
-            page3.index("D.3 Demat ETF Execution Rules"),
-            page3.index("E. Fixed Deposit vs. Mutual Fund Execution &amp; Safeguard Plan"),
-        )
-        self.assertIn("E.2 Mandatory Capital Safeguards", page3)
-        self.assertLess(
-            page3.index("E. Fixed Deposit vs. Mutual Fund"),
-            page3.index("F. Tax-Saving Playbook"),
+            page7.index("C. Existing Stock &amp; Mutual Fund SIP Audit"),
+            page7.index("D. Demat ETF Execution Rules"),
         )
 
         st4, page4 = self._get("/ai-audit")

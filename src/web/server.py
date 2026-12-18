@@ -31,6 +31,7 @@ from src.web.views import (
     render_opportunities_page,
     render_overview_page,
     render_settings_page,
+    render_sip_plan_page,
     render_stocks_page,
 )
 
@@ -167,6 +168,8 @@ def make_handler(cfg: AdvisorConfig):
                     self._send_html(200, render_stocks_page(data))
                 elif path == "/mutual-funds":
                     self._send_html(200, render_mutual_funds_page(data))
+                elif path == "/sip-plan":
+                    self._send_html(200, render_sip_plan_page(data))
                 elif path == "/ai-audit":
                     self._send_html(200, render_ai_audit_page(data))
                 elif path == "/opportunities":

@@ -162,17 +162,29 @@ class MfAnalyticsTests(unittest.TestCase):
             holdings,
             {
                 "investor": {"monthly_surplus": 50000},
-                "goals": [{"id": "g1", "label": "Retirement", "target_year": 2038, "target_amount_today": 10000000, "inflation_pct": 6, "priority": 1, "assigned_corpus": 0, "preferred_fund": ""}],
+                "goals": [
+                    {"id": "k1", "label": "Child 1 Undergrad Education", "target_year": 2033, "target_amount_today": 2500000, "inflation_pct": 8, "priority": 1, "assigned_corpus": 100000, "preferred_fund": ""},
+                    {"id": "g1", "label": "Retirement", "target_year": 2038, "target_amount_today": 10000000, "inflation_pct": 6, "priority": 2, "assigned_corpus": 0, "preferred_fund": ""},
+                ],
                 "broker_tax_buckets": {"ICICI Direct": "Self (Primary PAN)", "Zerodha": "Spouse (Wife PAN)"},
             },
             date(2026, 12, 17),
             etf_liquidity={"NEXT50IETF": liq},
-            price_map={"NIFTYBEES": 294.4, "MID150BEES": 236.5},
+            price_map={"NIFTYBEES": 294.4, "MID150BEES": 236.5, "JUNIORBEES": 720.0, "LIQUIDCASE": 110.5},
+            sell_proceeds_est=250000.0,
         )
         self.assertTrue(mf_data["allocations"])
         self.assertTrue(mf_data["allocations"][0]["preferred_fund"])
         self.assertTrue(mf_data["allocations"][0]["sip_legs"])
         self.assertTrue(mf_data["sip_plan"]["new_sip_schedule"])
+        self.assertLessEqual(mf_data["sip_plan"]["monthly_planned_rs"], mf_data["sip_plan"]["monthly_surplus"])
+        ot = mf_data["sip_plan"]["one_time_plan"]
+        self.assertEqual(ot["planning_budget"], 250000.0)
+        self.assertFalse(ot["is_sample_budget"])
+        self.assertGreater(ot["planned_rs"], 240000.0)
+        self.assertLessEqual(ot["planned_rs"], ot["planning_budget"])
+        self.assertTrue(ot["items"])
+        self.assertEqual(ot["goal_summary"][0]["label"], "Child 1 Undergrad Education")
         self.assertEqual(mf_data["passive_audit"]["switch_to_index_count"], 1)
         self.assertGreater(mf_data["passive_audit"]["passive_core_pct"], 70.0)
         self.assertEqual(len(mf_data["passive_audit"]["etf_checks"]), 2)
