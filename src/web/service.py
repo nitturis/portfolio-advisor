@@ -61,6 +61,7 @@ from src.ingest.loaders import (
     refresh_isin_nse_map,
 )
 from src.ingest.market_data import (
+    _fetch_yahoo_single_with_dma,
     is_mutual_fund_row,
     load_cached_price_metadata,
     refresh_holdings_prices,
@@ -978,7 +979,32 @@ def scan_market_opportunities(
             if index_fetcher is not None
             else fetch_nse_index_constituents("NIFTY 50", session=shared_sess)
         )
-        picks = list(candidates or [])[:max(1, int(max_stocks))]
+        cand_list = list(candidates or [])
+        need_px = [c for c in cand_list if not float(c.get("last_price") or 0) or c.get("pct_from_52w_high") is None]
+        yahoo_dma_map: dict[str, dict] = {}
+        if need_px and index_fetcher is None:
+            def _enrich_yahoo_cand(c: dict) -> tuple[str, tuple[float, str] | None, dict[str, float] | None]:
+                s_y = str(c.get("symbol") or "").strip().upper()
+                try:
+                    q_y, d_y = _fetch_yahoo_single_with_dma(f"{s_y}.NS", timeout=10)
+                    return s_y, q_y, d_y
+                except Exception:
+                    return s_y, None, None
+            with ThreadPoolExecutor(max_workers=min(8, len(need_px))) as pool:
+                for s_y, q_y, d_y in pool.map(_enrich_yahoo_cand, need_px):
+                    c_obj = next((x for x in cand_list if str(x.get("symbol") or "").upper() == s_y), None)
+                    if c_obj is None:
+                        continue
+                    if q_y:
+                        c_obj["last_price"] = round(float(q_y[0]), 2)
+                    if d_y:
+                        if d_y.get("high_52w"):
+                            c_obj["year_high"] = float(d_y["high_52w"])
+                        if d_y.get("pct_from_52w_high") is not None:
+                            c_obj["pct_from_52w_high"] = float(d_y["pct_from_52w_high"])
+                        yahoo_dma_map[s_y] = d_y
+        cand_list.sort(key=lambda x: (x["pct_from_52w_high"] if x.get("pct_from_52w_high") is not None else 999.0, str(x.get("symbol") or "")))
+        picks = cand_list[:max(1, int(max_stocks))]
 
         fund_map = load_fundamentals_cache(cfg.fundamentals_cache_path)
         sk_map = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
@@ -1006,8 +1032,12 @@ def scan_market_opportunities(
             with ThreadPoolExecutor(max_workers=min(4, len(picks))) as pool:
                 for sym, fdata, sk in pool.map(_fetch_cand, picks):
                     if fdata:
+                        if sym in yahoo_dma_map:
+                            fdata.update(yahoo_dma_map[sym])
                         fund_map[sym] = fdata
                         stocks_refreshed += 1
+                    elif sym in yahoo_dma_map and sym in fund_map:
+                        fund_map[sym].update(yahoo_dma_map[sym])
                     if sk and any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
                         sk_map[sym] = sk
 

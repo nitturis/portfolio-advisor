@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import csv
 from datetime import date, datetime
 import http.cookiejar
+import io
 import json
 import os
 import re
@@ -660,19 +662,79 @@ def assess_stock_signal(fund: dict | None, is_loss: bool, is_micro: bool) -> dic
     }
 
 
+_INDEX_CSV_SLUGS = {
+    "NIFTY 50": "ind_nifty50list.csv",
+    "NIFTY NEXT 50": "ind_niftynext50list.csv",
+    "NIFTY 100": "ind_nifty100list.csv",
+}
+
+
+def parse_nse_index_csv(csv_text: str) -> list[dict]:
+    """Parse official NSE Archives / NiftyIndices constituent CSV rows."""
+    out: list[dict] = []
+    reader = csv.DictReader(io.StringIO(csv_text or ""))
+    for row in reader:
+        sym = str(row.get("Symbol") or "").strip().upper()
+        if not sym or sym.startswith("DUMMY"):
+            continue
+        out.append({
+            "symbol": sym,
+            "company_name": str(row.get("Company Name") or sym).strip(),
+            "industry": str(row.get("Industry") or "").strip(),
+            "isin": str(row.get("ISIN Code") or "").strip().upper(),
+            "last_price": 0.0,
+            "year_high": 0.0,
+            "year_low": 0.0,
+            "pct_from_52w_high": None,
+            "per_change_365d": None,
+        })
+    return out
+
+
 def fetch_nse_index_constituents(
     index_name: str = "NIFTY 50",
     raw_json_text: str | None = None,
     session: NseSession | None = None,
 ) -> list[dict]:
-    """Fetch live NSE index constituents sorted by steepest discount from 52W High."""
+    """Fetch live NSE index constituents with resilient archives/niftyindices CSV fallback."""
+    idx_upper = index_name.strip().upper()
     if raw_json_text is None:
-        sess = session or NseSession()
-        q = urllib.parse.quote(index_name)
-        raw_json_text = sess.get_text(
-            f"https://www.nseindia.com/api/equity-stockIndices?index={q}",
-            referer="https://www.nseindia.com/market-data/live-equity-market",
-        )
+        slug = _INDEX_CSV_SLUGS.get(idx_upper, "ind_nifty50list.csv")
+        csv_urls = [
+            f"https://archives.nseindia.com/content/indices/{slug}",
+            f"https://www.niftyindices.com/IndexConstituent/{slug}",
+        ]
+        # Try NSE JSON first only if available; cleanly fall back to official constituent CSVs on 404/redirect
+        try:
+            sess = session or NseSession()
+            q = urllib.parse.quote(index_name)
+            txt = sess.get_text(
+                f"https://www.nseindia.com/api/equity-stockIndices?index={q}",
+                referer="https://www.nseindia.com/market-data/live-equity-market",
+            )
+            if txt and '"data"' in txt:
+                raw_json_text = txt
+        except Exception:
+            raw_json_text = None
+
+        if raw_json_text is None:
+            for c_url in csv_urls:
+                try:
+                    if requests is not None:
+                        resp = requests.get(c_url, headers={"User-Agent": NSE_HEADERS["User-Agent"]}, timeout=12)
+                        resp.raise_for_status()
+                        csv_body = resp.text
+                    else:
+                        req = urllib.request.Request(c_url, headers={"User-Agent": NSE_HEADERS["User-Agent"]})
+                        with urllib.request.urlopen(req, timeout=12) as r:
+                            csv_body = r.read().decode("utf-8", errors="replace")
+                    parsed_csv = parse_nse_index_csv(csv_body)
+                    if parsed_csv:
+                        return parsed_csv
+                except Exception:
+                    continue
+            raise RuntimeError(f"Unable to fetch {index_name} constituents from NSE or NiftyIndices CSV.")
+
     payload = json.loads(raw_json_text or "{}")
     rows = payload.get("data") or []
     idx_upper = index_name.strip().upper()

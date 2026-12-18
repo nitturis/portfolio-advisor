@@ -114,13 +114,18 @@ def _compute_dma_entry(valid_closes: list[float]) -> dict[str, float] | None:
     window = valid_closes[-200:]
     sma_200 = sum(window) / len(window)
     last_close = valid_closes[-1]
+    high_52w = max(valid_closes[-252:])
     if sma_200 <= 0:
         return None
-    return {
+    out = {
         "sma_200": round(sma_200, 2),
         "pct_vs_200dma": round((last_close - sma_200) / sma_200 * 100.0, 2),
         "days_count": len(valid_closes),
     }
+    if high_52w > 0:
+        out["high_52w"] = round(high_52w, 2)
+        out["pct_from_52w_high"] = round((last_close - high_52w) / high_52w * 100.0, 2)
+    return out
 
 
 def _fetch_yahoo_single_with_dma(

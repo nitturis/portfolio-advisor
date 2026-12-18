@@ -237,8 +237,12 @@ class PathAExtensionsTests(unittest.TestCase):
 
     def test_market_scan_etf_and_nifty50_feed_opportunities(self) -> None:
         from src.analytics.reports import build_opportunities_data
-        from src.ingest.fundamentals import fetch_nse_index_constituents
+        from src.ingest.fundamentals import fetch_nse_index_constituents, parse_nse_index_csv
         from src.ingest.mf_analytics import fetch_nse_etf_bulk_map
+
+        csv_cands = parse_nse_index_csv("Company Name,Industry,Symbol,Series,ISIN Code\nDip Leader Ltd,IT,DIPSTOCK,EQ,INE001A01011\n")
+        self.assertEqual(csv_cands[0]["symbol"], "DIPSTOCK")
+        self.assertEqual(csv_cands[0]["isin"], "INE001A01011")
 
         raw_idx = """{"data": [
             {"symbol": "NIFTY 50", "lastPrice": 24500},
