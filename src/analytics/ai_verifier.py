@@ -5,11 +5,15 @@ from datetime import datetime
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from typing import Callable
 
 import requests
+
+_LLM_RATE_LOCK = threading.Lock()
+_LLM_LAST_CALL_TS: dict[str, float] = {}
 
 from src.ingest.fundamentals import NseSession, _is_financial_sector
 from src.ingest.sector_filings import fetch_sector_kpis_for_symbol
@@ -1131,6 +1135,48 @@ def _extract_http_error_detail(resp: requests.Response) -> str:
     return (resp.text or resp.reason or f"HTTP {resp.status_code}")[:280]
 
 
+def _pace_endpoint_request(endpoint: str, min_interval_s: float = 1.15) -> None:
+    """Thread-safe per-endpoint rate limiter to respect strict RPS caps (e.g. 1 req/s)."""
+    if min_interval_s <= 0:
+        return
+    key = str(endpoint or "").strip().lower()
+    with _LLM_RATE_LOCK:
+        now = time.monotonic()
+        last = _LLM_LAST_CALL_TS.get(key)
+        if last is not None:
+            wait_s = min_interval_s - (now - last)
+            if wait_s > 0:
+                time.sleep(wait_s)
+        _LLM_LAST_CALL_TS[key] = time.monotonic()
+
+
+def _post_json_with_rate_limit(
+    endpoint: str,
+    headers: dict,
+    payload: dict,
+    provider_id: str,
+    timeout: int = 90,
+    min_interval_s: float = 1.15,
+) -> dict:
+    """Post JSON with per-endpoint pacing and HTTP 429 Retry-After / exponential backoff."""
+    backoffs = (1.5, 3.0, 5.0)
+    for attempt in range(len(backoffs) + 1):
+        _pace_endpoint_request(endpoint, min_interval_s=min_interval_s)
+        r = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+        if r.status_code == 429 and attempt < len(backoffs):
+            retry_hdr = r.headers.get("Retry-After")
+            try:
+                wait_s = max(1.2, float(retry_hdr)) if retry_hdr else backoffs[attempt]
+            except ValueError:
+                wait_s = backoffs[attempt]
+            time.sleep(min(wait_s, 10.0))
+            continue
+        if r.status_code >= 400:
+            raise RuntimeError(f"{provider_id} HTTP {r.status_code}: {_extract_http_error_detail(r)}")
+        return r.json()
+    raise RuntimeError(f"{provider_id} HTTP 429: Rate limit exceeded after retries.")
+
+
 def run_openai_compat_pre_exit_verify(
     symbol: str,
     prompt: str,
@@ -1147,6 +1193,8 @@ def run_openai_compat_pre_exit_verify(
     quarters_fetcher: Callable[[str], dict] | None = None,
     announcements_fetcher: Callable[[str], list[dict]] | None = None,
     chat_poster: Callable[[str, dict, dict], dict] | None = None,
+    prefetch_tools: bool = False,
+    min_interval_s: float = 1.15,
 ) -> dict:
     """Execute IPS [1.3.D] verification via any OpenAI-compatible `/chat/completions` endpoint (Gnani, OpenAI, etc.)."""
     sym = str(symbol).strip().upper()
@@ -1177,20 +1225,43 @@ def run_openai_compat_pre_exit_verify(
     def _post_chat(payload: dict) -> dict:
         if chat_poster is not None:
             return chat_poster(endpoint, headers, payload)
-        r = requests.post(endpoint, headers=headers, json=payload, timeout=90)
-        if r.status_code >= 400:
-            raise RuntimeError(f"{provider_id} HTTP {r.status_code}: {_extract_http_error_detail(r)}")
-        return r.json()
+        return _post_json_with_rate_limit(
+            endpoint,
+            headers=headers,
+            payload=payload,
+            provider_id=provider_id,
+            timeout=90,
+            min_interval_s=min_interval_s,
+        )
 
     user_content = f"Symbol: {sym}\nAction context: {stock_context.get('action_summary', '')}\nQuestion: {prompt}"
-    messages: list[dict] = [
-        {"role": "system", "content": _PRE_EXIT_SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
-    ]
-
     tools_used: list[str] = []
+    use_tools = not prefetch_tools
+    if prefetch_tools:
+        prefetched = {
+            "stock_context": json.loads(run_tool("get_stock_context", {"symbol": sym})),
+            "screener_quarters": json.loads(run_tool("get_screener_quarterly_results", {"symbol": sym})),
+            "nse_announcements": json.loads(run_tool("get_nse_corporate_announcements", {"symbol": sym})),
+        }
+        tools_used.extend(["get_stock_context", "get_screener_quarterly_results", "get_nse_corporate_announcements"])
+        messages: list[dict] = [
+            {"role": "system", "content": _PRE_EXIT_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": (
+                    f"{user_content}\n\n"
+                    f"Live tool evidence (already fetched — do not invent numbers beyond this):\n"
+                    f"{json.dumps(prefetched, default=str)[:10000]}"
+                ),
+            },
+        ]
+    else:
+        messages = [
+            {"role": "system", "content": _PRE_EXIT_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+
     final_text = ""
-    use_tools = True
     extra = {k: v for k, v in (extra_body or {}).items() if k not in ("model", "messages", "tools")}
 
     for turn in range(6):
@@ -1423,6 +1494,7 @@ def run_pre_exit_verify(
         force=force,
         quarters_fetcher=quarters_fetcher,
         announcements_fetcher=announcements_fetcher,
+        prefetch_tools=True,
     )
 
 
@@ -1473,10 +1545,14 @@ def test_llm_provider_connection(
         "max_tokens": 16,
         **extra,
     }
-    r = requests.post(endpoint, headers=headers, json=payload, timeout=20)
-    if r.status_code >= 400:
-        raise RuntimeError(f"HTTP {r.status_code}: {_extract_http_error_detail(r)}")
-    data = r.json()
+    data = _post_json_with_rate_limit(
+        endpoint,
+        headers=headers,
+        payload=payload,
+        provider_id=pid,
+        timeout=20,
+        min_interval_s=1.15,
+    )
     choices = data.get("choices") or []
     msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
     reply = str(msg.get("content") or "OK").strip()[:120]

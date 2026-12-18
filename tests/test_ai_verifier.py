@@ -325,6 +325,74 @@ class AiVerifierTests(unittest.TestCase):
             reloaded = load_llm_config(config_path=cfg_path, secrets_dir=secrets_dir)
             self.assertEqual(reloaded["default_provider"], "openai")
 
+    def test_prefetch_single_shot_and_429_retry_backoff(self) -> None:
+        from unittest.mock import patch
+        from src.analytics.ai_verifier import _post_json_with_rate_limit
+
+        calls = {"n": 0}
+
+        def single_shot_poster(_url: str, _hdrs: dict, payload: dict) -> dict:
+            calls["n"] += 1
+            self.assertNotIn("tools", payload)
+            self.assertIn("Sep 2026", payload["messages"][1]["content"])
+            return {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "Classification: TEMPORARY CYCLE. Final Decision: HOLD & MONITOR.",
+                    }
+                }]
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            res = run_openai_compat_pre_exit_verify(
+                "INFY",
+                "Verify quarters",
+                {"action_summary": "HOLD CORE"},
+                endpoint="https://api.vachana.ai/v1/chat/completions",
+                api_key="dummy_key",
+                model="evon-v3.5",
+                provider_id="gnani",
+                cache_path=os.path.join(tmp, "verif.json"),
+                force=True,
+                quarters_fetcher=lambda s: {"symbol": s, "quarters_by_period": [{"period": "Sep 2026", "Sales": "40000"}]},
+                announcements_fetcher=lambda s: [{"date": "10-Dec-2026", "subject": "Filing"}],
+                chat_poster=single_shot_poster,
+                prefetch_tools=True,
+            )
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(
+                res["tools_used"],
+                ["get_stock_context", "get_screener_quarterly_results", "get_nse_corporate_announcements"],
+            )
+
+        # Test HTTP 429 automatic retry & backoff
+        class _FakeResp:
+            def __init__(self, code: int, data: dict, hdrs: dict | None = None) -> None:
+                self.status_code = code
+                self._data = data
+                self.headers = hdrs or {}
+                self.text = str(data)
+                self.reason = "Too Many Requests" if code == 429 else "OK"
+
+            def json(self) -> dict:
+                return self._data
+
+        seq = [
+            _FakeResp(429, {"detail": "Request rate exceeded"}, {"Retry-After": "1"}),
+            _FakeResp(200, {"choices": [{"message": {"content": "OK"}}]}),
+        ]
+        with patch("src.analytics.ai_verifier.requests.post", side_effect=seq), patch("src.analytics.ai_verifier.time.sleep") as mock_sleep:
+            out = _post_json_with_rate_limit(
+                "https://api.vachana.ai/v1/chat/completions",
+                {},
+                {"model": "evon-v3.5"},
+                provider_id="gnani",
+                min_interval_s=0.0,
+            )
+            self.assertEqual(out["choices"][0]["message"]["content"], "OK")
+            mock_sleep.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

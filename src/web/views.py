@@ -2908,10 +2908,11 @@ def render_ai_audit_page(data: dict) -> str:
         return;
       }
       showToast('Running sequential verification for ' + rows.length + ' stock(s)...', 8000);
-      for (const row of rows) {
-        const sym = row.dataset.symbol;
-        const btn = row.querySelector('button.btn-coin');
+      for (let i = 0; i < rows.length; i++) {
+        const sym = rows[i].dataset.symbol;
+        const btn = rows[i].querySelector('button.btn-coin');
         if (sym) await runAiVerify(sym, true, btn);
+        if (i < rows.length - 1) await new Promise(r => setTimeout(r, 1100));
       }
       showToast('Batch verification finished.');
     }
