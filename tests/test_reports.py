@@ -393,7 +393,7 @@ class SplitReportsTests(unittest.TestCase):
         import json
         from src.ingest.loaders import INBOX_FILE_REGEXES, load_icici_equity
 
-        self.assertIsNotNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("8500921200_PortFolioEqtSummary.csv"))
+        self.assertIsNotNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("1000000001_PortFolioEqtSummary.csv"))
         self.assertIsNotNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("portfolio_eqt_summary_2026-12-18.csv"))
         self.assertIsNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("random_summary.csv"))
 
