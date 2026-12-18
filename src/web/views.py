@@ -428,6 +428,26 @@ body {
   gap: 14px;
   margin-bottom: 20px;
 }
+.kpi-grid-ai {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+@media (min-width: 1200px) {
+  .kpi-grid-ai {
+    grid-template-columns: repeat(8, minmax(105px, 1fr)) minmax(185px, 1.4fr);
+  }
+}
+.kpi-tile.active {
+  border-color: #0f172a;
+  background: #f8fafc;
+  box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.14);
+}
+.kpi-tile.active .tile-arrow {
+  background: #0f172a;
+  color: #ffffff;
+}
 .kpi-grid > *, .grid-2 > *, .pie-layout > * { min-width: 0; }
 .kpi-card {
   background: var(--surface);
@@ -2862,62 +2882,55 @@ def render_ai_audit_page(data: dict) -> str:
       </div>
     </div>
 
-    <section class="kpi-grid">
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('SELL')">
-        <div class="tile-head"><span class="kpi-label">Quant: Execute SELL</span><span class="tile-arrow">Filter</span></div>
+    <section class="kpi-grid-ai">
+      <button type="button" class="kpi-card kpi-tile active" data-fkey="ALL" style="text-align:left" onclick="setAiFilterByKey('ALL')">
+        <div class="tile-head"><span class="kpi-label">All</span><span class="tile-arrow">Active</span></div>
+        <div class="kpi-val">{len(pre_exit_list)}</div>
+        <div class="kpi-note">Total audit stocks</div>
+      </button>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="SELL" style="text-align:left" onclick="setAiFilterByKey('SELL')">
+        <div class="tile-head"><span class="kpi-label">Execute SELL</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val neg">{sell_cnt}</div>
-        <div class="kpi-note">Score &lt; 40 or Permanent Deterioration</div>
+        <div class="kpi-note">Score &lt; 40 / Deteriorating</div>
       </button>
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('TRIM')">
-        <div class="tile-head"><span class="kpi-label">Quant: Trim / Review</span><span class="tile-arrow">Filter</span></div>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="TRIM" style="text-align:left" onclick="setAiFilterByKey('TRIM')">
+        <div class="tile-head"><span class="kpi-label">Trim / Review</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val">{trim_cnt}</div>
-        <div class="kpi-note">Rich P/E Peak Trim, Borderline, or Core Conflict</div>
+        <div class="kpi-note">Peak trim / Borderline</div>
       </button>
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('VERIFY')">
-        <div class="tile-head"><span class="kpi-label">Verify / Low Cov (&lt;55%)</span><span class="tile-arrow">Filter</span></div>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="VERIFY" style="text-align:left" onclick="setAiFilterByKey('VERIFY')">
+        <div class="tile-head"><span class="kpi-label">Verify (&lt;55%)</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val">{verify_cnt}</div>
-        <div class="kpi-note">Missing data blocked from false SELL</div>
+        <div class="kpi-note">Blocked from false SELL</div>
       </button>
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('HOLD')">
-        <div class="tile-head"><span class="kpi-label">Quant: Hold</span><span class="tile-arrow">Filter</span></div>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="HOLD" style="text-align:left" onclick="setAiFilterByKey('HOLD')">
+        <div class="tile-head"><span class="kpi-label">Hold</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val pos">{hold_cnt}</div>
-        <div class="kpi-note">Quality gates intact (overrides AI noise)</div>
+        <div class="kpi-note">Quality gates intact</div>
       </button>
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('MISMATCH')">
-        <div class="tile-head"><span class="kpi-label">AI vs Quant Conflicts</span><span class="tile-arrow">Filter</span></div>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="MISMATCH" style="text-align:left" onclick="setAiFilterByKey('MISMATCH')">
+        <div class="tile-head"><span class="kpi-label">AI Conflicts</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val">{hedged_cnt}</div>
-        <div class="kpi-note">Mixed AI answers resolved quantitatively</div>
+        <div class="kpi-note">Resolved quantitatively</div>
       </button>
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('FRESH')">
-        <div class="tile-head"><span class="kpi-label">Fresh (&le; 7 Days)</span><span class="tile-arrow">Filter</span></div>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="FRESH" style="text-align:left" onclick="setAiFilterByKey('FRESH')">
+        <div class="tile-head"><span class="kpi-label">Fresh &le;7d</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val pos">{fresh_cnt}</div>
-        <div class="kpi-note">Current Screener + NSE snapshot</div>
+        <div class="kpi-note">Current snapshot</div>
       </button>
-      <button type="button" class="kpi-card kpi-tile" style="text-align:left" onclick="setAiFilterByKey('STALE')">
-        <div class="tile-head"><span class="kpi-label">Stale (&gt; 7d) / Pending</span><span class="tile-arrow">Filter</span></div>
+      <button type="button" class="kpi-card kpi-tile" data-fkey="STALE_PENDING" style="text-align:left" onclick="setAiFilterByKey('STALE_PENDING')">
+        <div class="tile-head"><span class="kpi-label">Stale / Pend</span><span class="tile-arrow">Filter</span></div>
         <div class="kpi-val {'neg' if stale_cnt > 0 else ''}">{stale_cnt} / {pending_cnt}</div>
-        <div class="kpi-note">Click Run AI Verify / Re-validate</div>
+        <div class="kpi-note">&gt;7d / Pending AI</div>
       </button>
+      <div class="kpi-card kpi-search-tile" style="display:flex;flex-direction:column;justify-content:space-between">
+        <div class="tile-head"><span class="kpi-label">Search Stock</span><span class="tile-arrow">Live</span></div>
+        <input id="ai-sym-search" class="input-sm" style="width:100%;min-width:0;margin-top:6px" type="search" placeholder="Symbol, company, ISIN..." oninput="applyAiFilters()">
+        <div class="kpi-note">Instant table filter</div>
+      </div>
     </section>
 
     {stale_banner}
-
-    <div class="toolbar">
-      <div class="pill-group">
-        <button type="button" class="filter-pill active" data-fkey="ALL" onclick="setAiFilter('ALL', this)">All ({len(pre_exit_list)})</button>
-        <button type="button" class="filter-pill" data-fkey="SELL" onclick="setAiFilter('SELL', this)">Execute SELL ({sell_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="TRIM" onclick="setAiFilter('TRIM', this)">Trim / Conflict ({trim_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="VERIFY" onclick="setAiFilter('VERIFY', this)">Verify Data ({verify_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="HOLD" onclick="setAiFilter('HOLD', this)">Hold ({hold_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="MISMATCH" onclick="setAiFilter('MISMATCH', this)">Resolved AI Conflicts ({hedged_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="FRESH" onclick="setAiFilter('FRESH', this)">Fresh &le; 7d ({fresh_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="STALE" onclick="setAiFilter('STALE', this)">Stale &gt; 7d ({stale_cnt})</button>
-        <button type="button" class="filter-pill" data-fkey="PENDING" onclick="setAiFilter('PENDING', this)">Pending ({pending_cnt})</button>
-      </div>
-      <div>
-        <input id="ai-sym-search" class="input-sm" type="search" placeholder="Search symbol, company, broker code, ISIN..." oninput="applyAiFilters()">
-      </div>
-    </div>
 
     <section class="card">
       <div class="table-wrap">
@@ -2944,46 +2957,19 @@ def render_ai_audit_page(data: dict) -> str:
 
     function setAiFilter(state, btn) {
       window.__aiFilter = state;
-      document.querySelectorAll('.toolbar .filter-pill').forEach(b => b.classList.remove('active'));
-      if (btn) btn.classList.add('active');
+      document.querySelectorAll('.kpi-grid-ai .kpi-tile').forEach(b => {
+        const isMatch = b.dataset.fkey === state;
+        b.classList.toggle('active', isMatch);
+        const arr = b.querySelector('.tile-arrow');
+        if (arr) arr.textContent = isMatch ? 'Active' : 'Filter';
+      });
       applyAiFilters();
     }
 
     function setAiFilterByKey(state) {
-      const btn = document.querySelector(`.toolbar .filter-pill[data-fkey="${state}"]`);
-      setAiFilter(state, btn);
-    }
-
-    function openMfStudyDetail(studyKind, schemeName, subAnchor) {
-      const flashEl = (el) => {
-        if (!el) return;
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.classList.remove('mf-row-flash');
-        void el.offsetWidth;
-        el.classList.add('mf-row-flash');
-        setTimeout(() => el.classList.remove('mf-row-flash'), 2200);
-      };
-      if (studyKind === 'passive') {
-        const sec = document.getElementById('mf-passive-audit');
-        flashEl(sec);
-        return;
-      }
-      const det = document.getElementById('mf-study-details');
-      if (det) det.open = true;
-      const containerId = studyKind === 'varsity' ? '#mf-study-2' : (subAnchor || '#mf-study-1');
-      const container = document.querySelector(containerId) || document.getElementById('mf-study-details');
-      if (schemeName && container) {
-        const norm = schemeName.trim().toUpperCase();
-        const rows = Array.from(container.querySelectorAll('tr.mf-sub-row'));
-        const match = rows.find(r => (r.dataset.name || '').trim().toUpperCase() === norm)
-          || rows.find(r => (r.dataset.name || '').trim().toUpperCase().includes(norm));
-        if (match) {
-          if (match.style.display === 'none') match.style.display = '';
-          flashEl(match);
-          return;
-        }
-      }
-      if (container) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const next = (window.__aiFilter === state && state !== 'ALL') ? 'ALL' : state;
+      const btn = document.querySelector(`.kpi-grid-ai .kpi-tile[data-fkey="${next}"]`);
+      setAiFilter(next, btn);
     }
 
     document.addEventListener('DOMContentLoaded', () => {
@@ -2995,8 +2981,12 @@ def render_ai_audit_page(data: dict) -> str:
       }
       const params = new URLSearchParams(window.location.search);
       const qf = (params.get('filter') || '').trim().toUpperCase();
-      if (qf && document.querySelector(`.toolbar .filter-pill[data-fkey="${qf}"]`)) {
-        setAiFilterByKey(qf);
+      if (qf) {
+        const mapped = (qf === 'STALE' || qf === 'PENDING') ? 'STALE_PENDING' : qf;
+        if (document.querySelector(`.kpi-grid-ai .kpi-tile[data-fkey="${mapped}"]`) || qf === 'STALE' || qf === 'PENDING') {
+          const btn = document.querySelector(`.kpi-grid-ai .kpi-tile[data-fkey="${mapped}"]`);
+          setAiFilter(qf, btn);
+        }
       }
       const qsym = (params.get('symbol') || '').trim().toUpperCase();
       if (qsym) {
@@ -3017,6 +3007,7 @@ def render_ai_audit_page(data: dict) -> str:
         if (f === 'ALL') matchSt = true;
         else if (f === 'SELL' || f === 'TRIM' || f === 'VERIFY' || f === 'HOLD') matchSt = (qkind === f);
         else if (f === 'MISMATCH') matchSt = (mismatch === '1');
+        else if (f === 'STALE_PENDING') matchSt = (st === 'STALE' || st === 'PENDING');
         else matchSt = (st === f);
         const matchQ = !q || hay.includes(q);
         row.style.display = (matchSt && matchQ) ? '' : 'none';
