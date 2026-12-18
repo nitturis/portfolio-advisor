@@ -3344,7 +3344,7 @@ def render_mutual_funds_page(data: dict) -> str:
       <div class="card-header">
         <div>
           <h2 class="card-title">A. Consolidated Mutual Fund Recommendations (All Studies Reconciled)</h2>
-          <p class="card-sub">Shows Purchase Avg NAV, Current Value, P&amp;L, and individual calls from <strong>Tax/Switch (A1+A2)</strong>, <strong>Varsity Risk (D)</strong>, and <strong>Passive Core (F)</strong> resolved into one Quantitative Score (0–100).</p>
+          <p class="card-sub">Execution guideline: Follow the Consolidated Call column (0–100 Score), which reconciles <strong>Study 1 (Tax/Switch: B.1–B.2)</strong>, <strong>Study 2 (Varsity Risk: B.5)</strong>, and <strong>Study 3 (Passive Core: D)</strong>. Open Section B below to inspect exact switch units and peer metrics.</p>
         </div>
       </div>
       <div class="table-wrap">
@@ -3356,25 +3356,43 @@ def render_mutual_funds_page(data: dict) -> str:
     </section>
 
     <details id="mf-study-details" class="card">
-      <summary style="cursor:pointer;font-weight:700">Detailed Breakdown: A1 Loss Switches · A2 FIFO Equity Switches · B Direct Funds · D Varsity Metrics</summary>
-      <div style="margin-top:16px">
-        <h3 style="margin:0 0 8px">A1. Immediate Loss-Making Regular Switch (0 Tax + Loss Offset)</h3>
-        <div class="table-wrap" style="margin-bottom:16px">
-          <table>
-            <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Fee Saved &amp; Execute</th></tr></thead>
-            <tbody>{loss_rows}</tbody>
-          </table>
-        </div>
-        <h3 style="margin:0 0 8px">A2. Equity / Hybrid Regular → Direct Switch Plan (Rs. {mf['ltcg_limit']:,.0f}/yr LTCG · Deferred: {_inr(mf['deferred_equity_val'])})</h3>
-        <div class="table-wrap" style="margin-bottom:16px">
-          <table>
-            <thead><tr><th>Scheme</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
-            <tbody>{eq_sw_rows}</tbody>
-          </table>
-        </div>
-        <div class="grid-2">
+      <summary style="cursor:pointer;list-style:none">
+        <div class="card-header" style="margin-bottom:0">
           <div>
-            <h3 style="margin:0 0 8px">A3. Debt Regular MFs (Slab-Taxed)</h3>
+            <h2 class="card-title">B. Execution Playbook &amp; Underlying Studies (B.1–B.5) ▾</h2>
+            <p class="card-sub">Expand for exact FIFO switch units, Debt/Direct fund lists, and Varsity rolling/Sharpe/Sortino metrics supporting Section A.</p>
+          </div>
+          <span class="badge badge-neutral">Click to Expand / Collapse</span>
+        </div>
+      </summary>
+      <div style="margin-top:16px">
+        <div class="alert-item" style="margin-bottom:14px">
+          <strong>Execution Order:</strong> <strong>1) B.1</strong> Exit loss-making Regular MFs first (0 tax + loss offset) &rarr; <strong>2) B.2</strong> Switch eligible Regular Equity/Hybrid units up to your remaining LTCG budget &rarr; <strong>3) B.3</strong> Hold Debt Regular MFs unless shifting maturing cash &rarr; <strong>4) B.4 &amp; B.5</strong> Continue Coin Direct SIPs only in funds passing Varsity quality metrics.
+        </div>
+        <div style="margin-bottom:16px">
+          <h3 style="margin:0 0 2px;font-size:14.5px">B.1 Immediate Loss-Making Regular Switches (Execute Now · 0 Tax + Loss Offset)</h3>
+          <p class="card-sub" style="margin-bottom:8px">Execution guideline: Switch/redeem all units on ICICI Direct immediately to stop 0.9%/yr trail fee and book loss offset, then deploy via Coin Direct.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Fee Saved &amp; Execute</th></tr></thead>
+              <tbody>{loss_rows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div style="margin-bottom:16px">
+          <h3 style="margin:0 0 2px;font-size:14.5px">B.2 Equity / Hybrid Regular → Direct LTCG Switch Plan (Budget: Rs. {mf['ltcg_limit']:,.0f}/yr · Deferred: {_inr(mf['deferred_equity_val'])})</h3>
+          <p class="card-sub" style="margin-bottom:8px">Execution guideline: Switch only the FIFO (&gt;12-month) units shown in <em>Switch Units</em> to stay within tax-free LTCG; defer the rest until the April 1 reset.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Scheme</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
+              <tbody>{eq_sw_rows}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="grid-2" style="margin-bottom:16px">
+          <div>
+            <h3 style="margin:0 0 2px;font-size:14.5px">B.3 Debt Regular Mutual Funds (Slab-Taxed)</h3>
+            <p class="card-sub" style="margin-bottom:8px">Execution guideline: Gains are taxed at your marginal slab; hold existing units unless funding immediate goals or Arbitrage shift.</p>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Gain</th><th>Tax Note</th></tr></thead>
@@ -3383,7 +3401,8 @@ def render_mutual_funds_page(data: dict) -> str:
             </div>
           </div>
           <div>
-            <h3 style="margin:0 0 8px">B. Direct Plan Mutual Funds</h3>
+            <h3 style="margin:0 0 2px;font-size:14.5px">B.4 Direct Plan Mutual Funds (Zero Trail Commission)</h3>
+            <p class="card-sub" style="margin-bottom:8px">Execution guideline: Continue SIPs on Outperformers; redirect any Underperformer SIPs flagged in Section A to Passive/Core Direct funds.</p>
             <div class="table-wrap">
               <table>
                 <thead><tr><th>Scheme</th><th>Class</th><th class="num">Units</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Coin</th></tr></thead>
@@ -3392,12 +3411,15 @@ def render_mutual_funds_page(data: dict) -> str:
             </div>
           </div>
         </div>
-        <h3 style="margin:16px 0 8px">D. Varsity Fund Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h3>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Verdict</th></tr></thead>
-            <tbody>{varsity_rows}</tbody>
-          </table>
+        <div>
+          <h3 style="margin:0 0 2px;font-size:14.5px">B.5 Varsity Risk &amp; Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h3>
+          <p class="card-sub" style="margin-bottom:8px">Execution guideline: Quantitative peer audit backing Study 2 in Section A — verify Sharpe &amp; Down-Capture &le; 100% before adding fresh capital.</p>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Verdict</th></tr></thead>
+              <tbody>{varsity_rows}</tbody>
+            </table>
+          </div>
         </div>
       </div>
     </details>
@@ -3406,7 +3428,7 @@ def render_mutual_funds_page(data: dict) -> str:
       <div class="card-header">
         <div>
           <h2 class="card-title">C. Monthly SIP Deployment ({_inr(mf['surplus'])}/month → Direct MFs)</h2>
-          <p class="card-sub">Required SIP: {_inr(mf['total_req_sip'])}/mo</p>
+          <p class="card-sub">Execution guideline: Automate monthly Direct SIPs on Zerodha Coin in goal-horizon priority below · Total required SIP: {_inr(mf['total_req_sip'])}/mo.</p>
         </div>
       </div>
       <div class="table-wrap">
@@ -3417,38 +3439,41 @@ def render_mutual_funds_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="card">
+    <section id="mf-passive-audit" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">F. Passive Core &amp; ETF Due-Diligence Audit (Passive Guide Framework)</h2>
-          <p class="page-sub">Tracks Core Index share, Thematic Satellite size, TER/Tracking Difference/Tracking Error, and ETF iNAV vs. Bid-Ask Spread.</p>
+          <h2 class="card-title">D. Passive Core &amp; ETF Due-Diligence Audit (Passive Guide Framework)</h2>
+          <p class="card-sub">Execution guideline: Check Core Index vs. Thematic share (D.1), inspect NSE iNAV &amp; Bid-Ask Spread &le; 0.50% before Limit orders (D.2), and follow Passive Rules (D.3).</p>
         </div>
       </div>
       {passive_switch_alert}
+      <h3 style="margin:4px 0 8px;font-size:14.5px">D.1 Core Index vs. Active &amp; Precious Metals Allocation</h3>
       <section class="kpi-grid" style="margin-bottom:14px">
         <div class="kpi-card"><div class="kpi-label">Passive Core Index Share</div><div class="kpi-val">{pa.get('passive_core_pct', 0):.1f}%</div><div class="kpi-note">{_inr(pa.get('passive_eq_val', 0))} of Equity MFs + ETFs</div></div>
         <div class="kpi-card"><div class="kpi-label">Active Eq / Hybrid MFs</div><div class="kpi-val">{_inr(pa.get('active_eq_mf_val', 0))}</div><div class="kpi-note">Reserve active for Flexi/Mid/Small caps</div></div>
         <div class="kpi-card"><div class="kpi-label">Thematic Satellites</div><div class="kpi-val">{_inr(pa.get('thematic_val', 0))}</div><div class="kpi-note">Keep &le; 10%; monitor cycle timing</div></div>
         <div class="kpi-card"><div class="kpi-label">Gold &amp; Silver Holdings</div><div class="kpi-val">{_inr(pa.get('gold_silver_val', 0))}</div><div class="kpi-note">Target band: ~10–20% precious metals</div></div>
       </section>
+      <h3 style="margin:0 0 8px;font-size:14.5px">D.2 Demat ETF Liquidity, Broker Location &amp; iNAV Execution Check</h3>
       <div class="table-wrap" style="margin-bottom:12px">
         <table>
           <thead><tr><th>Demat ETF</th><th>Broker / Account</th><th class="num">Value</th><th class="num">LTP</th><th class="num">NSE iNAV</th><th class="num">Prem / Disc</th><th class="num">Bid-Ask Spread</th><th>Execution Guidance</th></tr></thead>
           <tbody>{etf_rows_html}</tbody>
         </table>
       </div>
+      <h3 style="margin:0 0 8px;font-size:14.5px">D.3 Passive Investing Execution Checklist</h3>
       <div class="alert-list">
         <div class="alert-item"><strong>1. Large-Cap = Passive Core:</strong> Prefer low-TER Direct Nifty 50 / Nifty 100 / Nifty 500 Index Funds over Regular or high-fee active Large-Cap funds.</div>
-        <div class="alert-item"><strong>2. Check Tracking Difference &amp; Tracking Error:</strong> Diff / TE columns above measure annualized return gap vs. Nifty 50 Direct and daily replication consistency.</div>
-        <div class="alert-item"><strong>3. ETF vs. FoF:</strong> Since you already hold a Zerodha demat, buy ETFs directly with Limit orders near iNAV and spread &le; 0.50% rather than Regular Gold/Silver FoFs.</div>
+        <div class="alert-item"><strong>2. Check Tracking Difference &amp; Tracking Error:</strong> Diff / TE columns in Section B.5 measure annualized return gap vs. Nifty 50 Direct and daily replication consistency.</div>
+        <div class="alert-item"><strong>3. ETF vs. FoF:</strong> Buy liquid ETFs on Kite/ICICI using Limit orders near iNAV with spread &le; 0.50% rather than paying Regular Gold/Silver FoF layers.</div>
       </div>
     </section>
 
-    <section class="card">
+    <section id="mf-fd-vs-mf" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">G. Fixed Deposit vs. Mutual Fund Post-Tax Yield &amp; Maturity Plan</h2>
-          <p class="page-sub">Compares each FD (taxed yearly at holder slab) vs. Direct Arbitrage MF (~{fd_cmp.get('arb_gross_pct', 7.0):.1f}% gross → {fd_cmp.get('arb_post_tax_ltcg_pct', 6.13):.2f}% after 12.5% LTCG / {fd_cmp.get('arb_post_tax_exempt_pct', 7.0):.2f}% within Rs. 1.25L exempt LTCG) &amp; active high-rate loans.</p>
+          <h2 class="card-title">E. Fixed Deposit vs. Mutual Fund Post-Tax Yield &amp; Maturity Plan</h2>
+          <p class="card-sub">Execution guideline: Compare each FD's post-tax yield at the holder's slab vs. Direct Arbitrage MF (~{fd_cmp.get('arb_gross_pct', 7.0):.1f}% gross → {fd_cmp.get('arb_post_tax_ltcg_pct', 6.13):.2f}% after 12.5% LTCG / {fd_cmp.get('arb_post_tax_exempt_pct', 7.0):.2f}% within Rs. 1.25L exempt LTCG) and act at FD maturity.</p>
         </div>
       </div>
       <section class="kpi-grid" style="margin-bottom:14px">
@@ -3465,8 +3490,13 @@ def render_mutual_funds_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="card">
-      <div class="card-header"><h2 class="card-title">E. {_e(mf.get('tax_playbook_heading', 'Tax-Saving Playbook'))}</h2></div>
+    <section id="mf-tax-playbook" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">F. {_e(mf.get('tax_playbook_heading', 'Tax-Saving Playbook'))}</h2>
+          <p class="card-sub">Execution guideline: Apply annual PAN-bucket optimization, LTCG harvesting windows, and Corporate NPS / tax deductions across family accounts.</p>
+        </div>
+      </div>
       <div class="alert-list">{tax_cards}</div>
     </section>
     """

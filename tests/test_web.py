@@ -251,6 +251,26 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("badge-broker-icici", page3)
         self.assertIn("badge-broker-zerodha", page3)
         self.assertIn("<th>Broker / Account</th>", page3)
+        self.assertLess(
+            page3.index("A. Consolidated Mutual Fund Recommendations"),
+            page3.index("B. Execution Playbook &amp; Underlying Studies (B.1–B.5)"),
+        )
+        self.assertLess(
+            page3.index("B.5 Varsity Risk &amp; Quality Audit"),
+            page3.index("C. Monthly SIP Deployment"),
+        )
+        self.assertLess(
+            page3.index("C. Monthly SIP Deployment"),
+            page3.index("D. Passive Core &amp; ETF Due-Diligence Audit"),
+        )
+        self.assertLess(
+            page3.index("D.3 Passive Investing Execution Checklist"),
+            page3.index("E. Fixed Deposit vs. Mutual Fund"),
+        )
+        self.assertLess(
+            page3.index("E. Fixed Deposit vs. Mutual Fund"),
+            page3.index("F. Tax-Saving Playbook"),
+        )
 
         st4, page4 = self._get("/ai-audit")
         self.assertEqual(st4, 200)
