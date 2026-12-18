@@ -709,6 +709,28 @@ tr.alloc-row.active td { background: #eff6ff; }
 .btn-coin:hover { background: var(--coin); color: #ffffff; }
 .btn-copy { background: #f8fafc; color: #334155; border-color: #cbd5e1; }
 .btn-copy:hover { background: #e2e8f0; }
+.th-has-tip { cursor: help; }
+.th-tip-lbl { text-decoration: underline dotted #94a3b8; text-underline-offset: 3px; }
+.th-help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-left: 3px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #475569;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  vertical-align: middle;
+  padding: 0;
+  text-transform: none;
+}
+.th-help-btn:hover { background: var(--accent); color: #ffffff; border-color: var(--accent); }
 
 .basket-chk { font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
 .broker-bar {
@@ -1337,6 +1359,178 @@ function _escHtml(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+const _COL_GLOSSARY = {
+  "segment": { s: "Asset Category", b: "Equity, Mutual Funds, Gold/Silver, FDs/Cash, Govt Savings", m: "Groups your wealth into asset buckets so you can balance growth (stocks/MFs) vs stability (debt/gold)." },
+  "current value": { s: "Market Value Today", b: "Units × Latest Price / NAV", m: "What your holding is worth today if sold at current market prices." },
+  "share": { s: "% of Total Portfolio", b: "Watch if any single bucket is >10% off target", m: "Shows how much of your total investable money sits in this bucket compared to your IPS target mix." },
+  "target %": { s: "IPS Target Allocation %", b: "Follows your Equity/Debt/Gold mix", m: "Your ideal planned weight for each asset class based on time horizon and risk profile." },
+  "alloc %": { s: "Suggested Split %", b: "Adds up to 100% of freed cash", m: "Recommended percentage of your sell proceeds or goal SIP to put into each ETF/asset." },
+  "stock / mf / etf": { s: "Investment Holding Name", b: "Click tabs above for full actions", m: "Exact equity stock, mutual fund scheme, or exchange-traded fund held across your accounts." },
+  "value": { s: "Market Value Today (Rs.)", b: "Qty × Current Price / NAV", m: "Total current rupee value of this position." },
+  "action": { s: "Suggested Next Step", b: "HOLD / BUY / TRIM / SELL", m: "High-level recommendation combining fundamentals, valuation, tax rules, and goal plan." },
+  "goal": { s: "Financial Goal", b: "Short (<3y), Medium (3–7y), Long (>7y)", m: "The future milestone (retirement, education, home, car) this money is earmarked for." },
+  "target year": { s: "Year Money Is Needed", b: "Longer horizon allows more equity", m: "Calendar year when the goal starts; dictates how conservative or aggressive the fund mix should be." },
+  "months left": { s: "Months Until Goal", b: "<24 mo triggers glide to Debt/Arbitrage", m: "Months remaining to the goal date. Within 24 months, gradually shift out of volatile equity." },
+  "amount today (rs.)": { s: "Cost in Today's Rupees", b: "Before inflation compounding", m: "What the goal would cost if paid today, before adjusting for future price increases." },
+  "inflation %": { s: "Expected Yearly Price Rise", b: "Usually 6% general · 8–10% education/medical", m: "Annual rate used to project what today's goal cost will grow into by Target Year." },
+  "est. cost (rs.)": { s: "Inflation-Adjusted Future Cost", b: "Amount Today × (1 + Inflation)^Years", m: "Estimated rupee corpus actually needed in the Target Year." },
+  "priority": { s: "Goal Urgency Rank", b: "1 = Must-Fund · Higher = Flexible", m: "Determines which goals get funded first when monthly SIP surplus is limited." },
+  "funding source": { s: "How Goal Will Be Paid", b: "SIPs / Corpus / Existing MF", m: "Account or cashflow stream designated to fund this goal." },
+  "status": { s: "Funding Health", b: "Funded = On Track · Shortfall = Top up", m: "Compares required monthly investment against what is allocated from your surplus." },
+  "allocated sip": { s: "Monthly SIP Assigned", b: "Automated monthly Coin investment", m: "Monthly amount directed toward this goal out of your investable monthly surplus." },
+  "recommended asset mix": { s: "Equity / Debt Split for Horizon", b: ">7y = 70–85% Eq · <3y = 100% Debt/Arb", m: "Balances growth needed vs downside protection as the goal approaches." },
+  "preferred direct mf": { s: "Zero-Commission Fund Choice", b: "Always use Direct Plan", m: "Suggested low-fee Direct Mutual Fund category matched to the goal's risk." },
+  "purchase name": { s: "Planned Big Spend", b: "E.g. Home/Car/Education fee", m: "Near-term lump-sum purchase tracked so money is kept safe in liquid/arbitrage funds." },
+  "target date": { s: "Scheduled Payment Date", b: "Keep cash safe within 24 months", m: "When the lump-sum cash is needed." },
+  "assigned corpus (rs.)": { s: "Money Earmarked for Purchase", b: "Matches planned purchase cost", m: "Savings already reserved so you don't accidentally invest it in risky stocks." },
+  "purchase value": { s: "Estimated Spend Value", b: "Target cash needed", m: "Total expected outflow for this upcoming purchase." },
+  "property name": { s: "Real Estate Asset", b: "Tracked in illiquid Net Worth", m: "Land/home/property holding tracked separately from liquid financial assets." },
+  "lender / loan": { s: "Active Debt / EMI", b: "Compare interest rate vs post-tax FD/debt", m: "Existing loan tracked to decide whether to prepay early vs invest surplus." },
+  "principal": { s: "Outstanding / Deposit Principal", b: "Original FD or remaining loan balance", m: "Base rupee amount earning interest (FD) or accruing interest (Loan)." },
+  "rate %": { s: "Annual Interest Rate %", b: "Loans >8.5% compete with equity", m: "Interest rate paid on a loan or earned gross before tax on an FD." },
+  "exit year": { s: "Target Payoff Year", b: "Planned debt-free year", m: "Year the loan ends or is targeted for full closure." },
+  "planned prepay": { s: "Extra Prepayment Rule", b: "Reduces total interest outgo", m: "Planned accelerated payoff strategy or lump-sum allocation." },
+  "sector / industry & stocks": { s: "Sector Exposure & Holdings", b: "Keep single sector <= 25–30% max", m: "Groups your equities by NSE/Screener industry so you spot hidden sector concentration." },
+  "% of equities": { s: "Weight in Stock Portfolio", b: "Watch if >20–25% in one sector", m: "Percentage of your total direct stock value invested in this industry." },
+  "sector status & sips": { s: "Concentration & Basket SIP Call", b: "Pause SIPs in crowded/weak sectors", m: "Tells whether adding more SIPs here improves diversification or increases concentration." },
+  "symbol": { s: "Stock Ticker & Company Name", b: "Hover name for ISIN code", m: "Full company name plus NSE symbol and broker-specific ticker (ICICI/Kite). Hover to view unique ISIN." },
+  "tax bucket": { s: "Owner PAN & Broker Account", b: "Self PAN vs Spouse PAN are taxed separately", m: "Shows which PAN/broker holds the shares and whether lots are Long-Term (>12m, LTCG) or Short-Term (<=12m, STCG)." },
+  "qty & buy / ltp": { s: "Shares Held & Cost vs Market Price", b: "Compare Buy Avg vs LTP", m: "Total share count, average purchase price paid, and Latest Traded Price (LTP)." },
+  "action & execute": { s: "Call & 1-Click Broker Order", b: "SELL / TRIM / HOLD + Basket ticket", m: "Exact shares to sell/hold, SIP decision badge (Continue/Pause/Stop), and order button for Kite/ICICI." },
+  "value & inv": { s: "Current Value vs Invested Cost", b: "Inv = Total capital put in", m: "What the holding is worth today (top) vs original money invested (Inv)." },
+  "profit (p&l)": { s: "Unrealized Profit or Loss", b: "Green = Profit · Red = Loss", m: "Paper gain/loss in rupees and %. Negative P&L in weak stocks can offset taxable capital gains." },
+  "verdict": { s: "Fundamental Health Grade", b: "STRONG = Keep · WEAK/HARVEST = Exit", m: "Multi-factor grade combining ROE/ROCE endurance, valuation P/E, FCF, and institutional flows. Click to open full explainer." },
+  "signals & ai gist": { s: "Financial Metrics & AI Second Opinion", b: "Click any metric pill to explain", m: "Compact pills for P/E, FII+DII flows, ROCE, 5Y Sales, Free Cash Flow, 200-DMA, and latest AI 1.3.D check." },
+  "recommendation & execute": { s: "Action Call & Order Ticket", b: "Execute SELL/TRIM or Hold", m: "Shows exact units to sell/hold and links to open Kite/ICICI Direct order tickets." },
+  "verdict, yoy signals & ai gist": { s: "Fundamentals, Multi-Year YoY & AI Gist", b: "Click pills for exact thresholds", m: "Combines multi-year financial ratios, institutional trend, and AI pre-exit verification." },
+  "primary / small leg (qty / val / p&l)": { s: "Secondary / Smaller Account Holding", b: "Trim stub when tax-efficient", m: "Smaller lot of a stock held in another family/broker account." },
+  "core / spouse leg (qty / val / p&l)": { s: "Primary / Larger Account Holding", b: "Keep core compounders in one place", m: "Main position of the same stock in the second broker/PAN account." },
+  "order & execute": { s: "Shares to Trim & Broker Button", b: "Exact quantity to act on", m: "Recommended number of shares to sell/consolidate and direct order trigger." },
+  "rationale": { s: "Plain-English Reasoning", b: "Why this action is recommended", m: "Explains the tax, fundamental, or concentration reason behind the call." },
+  "stocks": { s: "Tickers in This Sector", b: "Shows constituent holdings", m: "Individual stocks contributing to this sector's exposure." },
+  "scheme & layer": { s: "Mutual Fund, Broker, Plan & Strategy Role", b: "Direct (Zerodha) = 0% commission · Regular (ICICI) = ~0.9%/yr trail", m: "Scheme name, broker account badge, Direct vs Regular plan pill, and whether it acts as Core, Flexi/Mid/Small, or Thematic." },
+  "situation (buy / cur / profit)": { s: "Invested Cost, Avg NAV vs Current NAV & P&L", b: "Cur NAV > Buy NAV = Profit", m: "Shows total market value, cost invested, units held, average purchase NAV vs today's NAV, and gain/loss." },
+  "study 1: tax / switch": { s: "Tax & Broker Switch Impact", b: "Loss = Exit tax-free · Equity gain = Use Rs. 1.25L/yr LTCG · Direct = 0% fee", m: "Shows whether you can switch Regular->Direct tax-free now, book a loss offset, or already hold Direct. Click link to jump to B.1–B.4." },
+  "study 2: varsity risk": { s: "Zerodha Varsity Peer Risk Score", b: "OUTPERFORMER / STEADY = Keep · UNDERPERFORMER = Replace", m: "Measures risk-adjusted performance (Rolling returns, Sharpe, Sortino, Down-Capture vs Nifty 50). Click to jump to B.5." },
+  "study 3: passive / fee": { s: "Passive Index & Fee Efficiency Target", b: "Prefer Direct Index for Large-Cap & ETF for Gold/Silver", m: "Checks if a low-cost Direct Index fund (Nifty 50/500) or Liquid ETF beats paying Regular/FoF/active large-cap fees. Click to jump to D." },
+  "consolidated call (score) & execute": { s: "Final Combined MF Call (0–100 Score)", b: "Reconciles Tax + Varsity + Passive", m: "Combines all 3 studies into one clear action (BUY/SIP, SELL/EXIT, PART-SWITCH, or HOLD) and ICICI/Coin execution buttons." },
+  "scheme & target": { s: "Current Regular MF → Target Direct Replacement", b: "Move to zero-commission Direct plan", m: "Your current commission-paying Regular fund and the recommended Direct fund/ETF to switch proceeds into." },
+  "units": { s: "Mutual Fund Units Held", b: "Value = Units × NAV", m: "Number of mutual fund units/shares currently in your account." },
+  "total units": { s: "Total Units Held", b: "Compare with Switch Units", m: "All units held in this scheme across lots." },
+  "nav": { s: "Net Asset Value (Price per MF Unit)", b: "MF equivalent of Share Price", m: "Latest per-unit price of the mutual fund declared by AMFI." },
+  "loss": { s: "Unrealized Capital Loss", b: "0 tax + offsets other capital gains!", m: "Paper loss that lets you exit Regular MFs immediately without tax and reduce tax on profitable sales." },
+  "switch units": { s: "Exact Units to Redeem/Switch Now", b: "Sized to stay within Rs. 1.25L tax-free LTCG", m: "Exact FIFO (>12-month) units to switch from ICICI Regular without crossing your annual tax-exempt LTCG limit." },
+  "switch amt": { s: "Rupee Value Switching This FY", b: "Reinvest same amount in Direct Coin", m: "Approximate rupee value of Switch Units moving out of Regular into Direct." },
+  "est. ltcg": { s: "Estimated Long-Term Capital Gain", b: "Tax-free up to Rs. 1.25L/FY per PAN", m: "Projected taxable long-term profit realized if you execute this switch." },
+  "total p&l": { s: "Total Profit or Loss", b: "Green = Gain · Red = Loss", m: "Overall gain or loss since purchase." },
+  "total gain": { s: "Total Capital Gain", b: "Taxed at slab rate for Debt", m: "Accumulated gain above cost basis." },
+  "tax impact": { s: "How Redemption Gains Are Taxed", b: "Debt = Margin slab (e.g. 30%) · Eq LTCG = 0% up to 1.25L", m: "Shows whether switching triggers income-tax slab rates (Debt) vs equity LTCG exemption." },
+  "scheme & class": { s: "Direct MF Name & Category", b: "Held on Coin at 0% commission", m: "Scheme name, broker badge, and Equity/Hybrid/Debt classification." },
+  "commission": { s: "Distributor Trail Fee %", b: "Direct = 0% · Regular = ~0.9%/yr lost", m: "Confirms zero distributor trail commission is leaking out of this holding." },
+  "status & execute": { s: "Clear Action Badge & Broker Trigger", b: "Follow badge action then click button", m: "Shows whether to Exit Now, Part-Switch, Hold, or Continue SIP, plus ICICI Direct / Zerodha Coin buttons." },
+  "status & execute (varsity call)": { s: "Risk-Adjusted Verdict & Next Step", b: "Link jumps to exact B.1–B.4 execution row", m: "Summarizes Varsity peer quality verdict alongside the matching Tax/Switch or Coin SIP action." },
+  "plan": { s: "Direct vs Regular Plan", b: "Always prefer Direct", m: "Direct plans go straight to the AMC (lower TER); Regular plans deduct ~0.9%/yr commission for distributors." },
+  "3y roll (min)": { s: "3-Year Rolling Return Median (Worst Case)", b: "Higher median & higher Min = more consistent", m: "Measures median 3-year CAGR across every daily window (and worst 3-year period Min) — removes lucky end-date bias." },
+  "5y roll": { s: "5-Year Rolling Return Median", b: "Long-term consistency vs Nifty 50", m: "Median 5-year annualized return across all historical rolling windows." },
+  "sd %": { s: "Standard Deviation (Volatility %)", b: "Lower SD = smoother ride", m: "Measures how wildly fund returns swing around their average (risk/bumpy ride)." },
+  "sharpe": { s: "Sharpe Ratio (Return per Unit Total Risk)", b: ">= 0.8 Strong · 0.5–0.8 Decent · < 0.3 Weak", m: "Extra return earned above a risk-free FD per unit of total volatility. Higher is better." },
+  "sortino": { s: "Sortino Ratio (Return per Unit Downside Risk)", b: ">= 1.1 Strong · Penalizes only crashes", m: "Like Sharpe, but ignores upside spikes and only penalizes harmful downside drops. Higher is better." },
+  "up / down": { s: "Up-Capture % / Down-Capture % vs Nifty 50", b: "Ideal: Up > 100%, Down < 95%", m: "Shows % of Nifty rally captured in bull months vs % of Nifty crash suffered in bear months." },
+  "diff / te": { s: "Tracking Difference / Tracking Error", b: "Closer to 0% / <0.5% TE = cleaner Index tracking", m: "For Index funds: Diff is annual return gap vs Nifty 50 benchmark; TE is daily replication wobble." },
+  "suggested sip": { s: "Recommended Monthly SIP", b: "Funded within your monthly surplus", m: "How much of your monthly surplus is assigned to this goal." },
+  "required sip": { s: "Ideal Monthly SIP Needed for 100% Goal", b: "Compare with Suggested SIP", m: "Monthly SIP math says you need to hit the full future goal cost on time." },
+  "target fund & coin action": { s: "Recommended Direct MF & SIP Button", b: "Automate on Zerodha Coin", m: "Direct plan scheme suited to this goal's timeline plus 1-click Coin action." },
+  "demat etf": { s: "Exchange-Traded Fund Held in Demat", b: "Traded live on NSE like a stock", m: "Passive index or gold/silver ETF held in your ICICI/Zerodha demat account (with broker code if different)." },
+  "broker / account": { s: "Where Units Are Held (ICICI vs Zerodha & PAN)", b: "Tells which login/account to place orders in", m: "Shows ICICI Direct (Self PAN) vs Zerodha (Self/Spouse PAN) and unit count so you execute in the right broker." },
+  "ltp": { s: "Last Traded Price (Market Price Now)", b: "Compare LTP against NSE iNAV before buying", m: "Current live price on NSE. Never place a Market order on thin ETFs." },
+  "nse inav": { s: "Indicative Net Asset Value (Fair Value)", b: "True underlying basket value", m: "Real-time fair value of 1 ETF unit computed by NSE from underlying shares/gold. Buy via Limit order near iNAV." },
+  "prem / disc": { s: "Premium (+) or Discount (-) vs iNAV", b: "Safe: within -0.5% to +0.75% · Avoid > +2%", m: "How much more (+) or less (-) the market price charges compared to fair iNAV. Positive means overpaying." },
+  "bid-ask spread": { s: "Gap Between Best Buyer & Best Seller Price", b: "<= 0.50% = Liquid · > 0.50% = Wide/Illiquid", m: "Hidden execution cost when buying/selling ETFs. Wide spreads mean Prefer Direct Index MFs instead." },
+  "execution guidance": { s: "ETF Liquidity Verdict & NSE Link", b: "Always use Limit Orders near iNAV", m: "Checks turnover and spread to confirm if the ETF is liquid enough to trade or if Direct MF is safer." },
+  "fd & holder": { s: "Fixed Deposit ID, Bank & Holder Tax Slab", b: "FD interest is taxed yearly at slab %", m: "Identifies bank, family holder, and marginal tax slab (e.g. 30% Self vs 0% Spouse)." },
+  "fd gross / net": { s: "Before-Tax vs After-Tax FD Return", b: "7% FD at 30% slab nets only ~4.9%!", m: "Shows promised headline FD rate vs actual return left in your pocket after income tax." },
+  "direct arbitrage mf (net)": { s: "After-Tax Return of Direct Arbitrage MF", b: "Equity-taxed: ~6.1–7.0% net (beats 30% slab FD)", m: "Safe equity-taxed alternative to FDs: gains taxed only at exit via LTCG (0% within Rs. 1.25L/yr or 12.5%) instead of 30% yearly." },
+  "maturity": { s: "FD Maturity Date & Days Left", b: "Wait until maturity to avoid penalty", m: "Days until FD matures cleanly without premature withdrawal charges; disable auto-renew on FDs marked SHIFT." },
+  "signals": { s: "Screener + NSE Screening Pills", b: "Click any pill for threshold details", m: "Snapshot of Valuation, Institutional flows, ROCE, Sales, Cash Flow, and 200-DMA trend." },
+  "quantitative ips scorecard & timestamped ai verification": { s: "0–100 Scorecard + AI Filing Audit", b: "Quant score resolves mixed AI prose", m: "Top card scores Quality, Trajectory, Valuation & Coverage (0–100); expandable box below holds quarterly trends & NSE filings from AI." },
+  "evaluated action & broker execute": { s: "Final Call, Tax Lots & Approval Log", b: "Approve / Execute / Re-validate", m: "Shows account holding details, recommended order qty, Kite/ICICI buttons, and human approval tracking." },
+  "recommended etf & role": { s: "Suggested Liquid Core / Cash ETF", b: "Low fee, high NSE liquidity", m: "Broad index or liquid 1D-rate ETF used to redeploy cash cleanly without single-stock risk." },
+  "ltp & inav prem": { s: "Live Price vs Fair Value Check", b: "Place Limit order near iNAV", m: "Current price vs NSE iNAV so you never overpay on ETF spreads." },
+  "nse turnover": { s: "Daily Trading Volume on NSE (Rs. Cr/day)", b: ">= Rs. 10 Cr/day = High liquidity", m: "Higher daily rupee volume ensures tight bid-ask spreads and easy exits." },
+  "target amount": { s: "Planned Rupee Allocation", b: "Portfolio proceeds × Alloc %", m: "Suggested rupee amount to deploy into this ETF after executing SELLs/TRIMs." },
+  "limit buy on zerodha": { s: "Calculated Share Qty & Kite Limit Order", b: "Always verify iNAV & place Limit order", m: "Exact ETF units affordable within Target Amount plus 1-click Kite buy button." },
+  "symbol & thesis": { s: "Candidate Stock & Your Buying Thesis", b: "Write why you want to own it", m: "Watchlist ticker, company details (hover for ISIN), and your original investment reason." },
+  "price & target": { s: "Current Market Price vs Target Buy Price", b: "Positive % = Margin of Safety below target", m: "Compares today's CMP against the price you want to pay." },
+  "held & 8% cap": { s: "Current Position & IPS Single-Stock Limit", b: "IPS Rule: <= 8% of net worth per stock", m: "Shows existing shares held and how much room remains before hitting the 8% single-stock cap." },
+  "opportunity call": { s: "BUY / WATCH / AVOID Decision (0–100)", b: ">= 68 + Cap Room = BUY Ready", m: "Shows whether the candidate passes the IPS score, Target Price, 8% concentration cap, and 15–20 stock cap. Click to explain score." },
+  "3-axis ips breakdown": { s: "Quality · Trajectory · Valuation · Coverage", b: "Click any pill or 'What these scores mean ⓘ'", m: "Splits the 0–100 IPS score into Business Quality (70%), Trajectory & Flows (15%), and Valuation (15%). Click to inspect weights." },
+  "actions": { s: "Order Execution, AI Audit & Watchlist Controls", b: "Run AI Audit before large buys", m: "Kite buy/replace tickets, AI 1.3.D verification check, or remove from watchlist." }
+};
+
+function _lookupColGlossary(cleanLabel) {
+  const k = String(cleanLabel || '').replace(/[ⓘ↘↗▾?]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (_COL_GLOSSARY[k]) return _COL_GLOSSARY[k];
+  if (k.includes('p&l') || k.includes('profit')) return _COL_GLOSSARY["profit (p&l)"];
+  if (k.includes('sharpe')) return _COL_GLOSSARY["sharpe"];
+  if (k.includes('sortino')) return _COL_GLOSSARY["sortino"];
+  if (k.includes('inav')) return _COL_GLOSSARY["nse inav"];
+  if (k.includes('broker')) return _COL_GLOSSARY["broker / account"];
+  if (k.includes('tax')) return _COL_GLOSSARY["tax bucket"];
+  if (k.includes('ltcg')) return _COL_GLOSSARY["est. ltcg"];
+  if (k.includes('sip')) return _COL_GLOSSARY["allocated sip"];
+  if (k.includes('verdict')) return _COL_GLOSSARY["verdict"];
+  if (k.includes('signal')) return _COL_GLOSSARY["signals"];
+  if (k.includes('action') || k.includes('execute')) return _COL_GLOSSARY["status & execute"];
+  return null;
+}
+
+function explainColumnHelp(label, info) {
+  const modal = document.getElementById('sig-modal');
+  const titleEl = document.getElementById('sig-modal-title');
+  const bodyEl = document.getElementById('sig-modal-body');
+  if (!modal || !titleEl || !bodyEl || !info) return;
+  titleEl.textContent = 'Column Guide · ' + label;
+  bodyEl.innerHTML =
+    `<div class="sig-explain-box focused"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><strong>${_escHtml(info.s)}</strong><span class="badge badge-invest">Plain English</span></div>` +
+    `<div style="font-size:13px;color:#1e293b;margin-top:6px">${_escHtml(info.m)}</div></div>` +
+    `<div class="sig-explain-box"><strong>Good Benchmark / What to Look For</strong><div style="font-size:12.5px;color:#334155;margin-top:4px">${_escHtml(info.b)}</div></div>`;
+  modal.classList.add('open');
+}
+
+function hydrateColumnTooltips(root = document) {
+  (root || document).querySelectorAll('table th').forEach(th => {
+    if (th.dataset.tipDone === '1') return;
+    const rawTxt = (th.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!rawTxt) return;
+    const info = _lookupColGlossary(rawTxt);
+    if (!info) return;
+    th.dataset.tipDone = '1';
+    const cleanName = rawTxt.replace(/[ⓘ↘↗▾?]/g, '').replace(/\s+/g, ' ').trim();
+    const tipStr = `${info.s}: ${info.m} (Tip: ${info.b})`;
+    th.title = tipStr;
+    th.classList.add('th-has-tip');
+    const hasInnerBtn = Boolean(th.querySelector('button, a, input, select'));
+    const hBtn = document.createElement('button');
+    hBtn.type = 'button';
+    hBtn.className = 'th-help-btn';
+    hBtn.title = tipStr;
+    hBtn.setAttribute('aria-label', 'Explain column ' + cleanName);
+    hBtn.textContent = '?';
+    hBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      ev.preventDefault();
+      explainColumnHelp(cleanName, info);
+    });
+    th.appendChild(hBtn);
+    if (!hasInnerBtn) {
+      th.addEventListener('click', (ev) => {
+        if (ev.target && ev.target.closest('.th-help-btn')) return;
+        explainColumnHelp(cleanName, info);
+      });
+    }
+  });
+}
+
 function hydrateMobileTables(root = document) {
   (root || document).querySelectorAll('.table-wrap table').forEach(tbl => {
     const ths = Array.from(tbl.querySelectorAll('thead tr:first-child th'));
@@ -1362,7 +1556,10 @@ function hydrateMobileTables(root = document) {
   });
 }
 
-document.addEventListener('DOMContentLoaded', () => hydrateMobileTables(document));
+document.addEventListener('DOMContentLoaded', () => {
+  hydrateMobileTables(document);
+  hydrateColumnTooltips(document);
+});
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSignalModal(); });
 """
 
@@ -3147,8 +3344,8 @@ def render_mutual_funds_page(data: dict) -> str:
         f'<td>{_badge_for_action("SELL", "EXIT ALL (0 TAX)")}'
         f'<div class="muted" style="margin-top:4px">Saves ~{_inr(x["annual_trail_fee"])}/yr trail</div>'
         f'<div class="action-btns">'
-        f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["switch_units"]:.3f}\')">Switch in ICICI Direct</button>'
-        f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'Reinvest in Coin Direct\')">Buy Direct in Coin</button>'
+        f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({_e(json.dumps(x["name"]))}, \'{x["switch_units"]:.3f}\')">Switch in ICICI Direct</button>'
+        f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(x["name"]))}, \'Reinvest in Coin Direct\')">Buy Direct in Coin</button>'
         f'</div></td>'
         f'</tr>'
         for x in mf["loss_exits"]
@@ -3161,8 +3358,8 @@ def render_mutual_funds_page(data: dict) -> str:
         if is_now:
             btns = (
                 f'<div class="action-btns">'
-                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["switch_units"]:.3f}\')">Switch {x["switch_units"]:,.3f} ICICI</button>'
-                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'Buy Direct in Zerodha Coin\')">Coin Direct</button>'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({_e(json.dumps(x["name"]))}, \'{x["switch_units"]:.3f}\')">Switch {x["switch_units"]:,.3f} ICICI</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(x["name"]))}, \'Buy Direct in Zerodha Coin\')">Coin Direct</button>'
                 f'</div>'
             )
         else:
@@ -3194,7 +3391,7 @@ def render_mutual_funds_page(data: dict) -> str:
         f'<div class="muted" style="margin-top:4px">Keep unless shifting idle cash to Arbitrage MF.</div>'
         f'<div class="action-btns">'
         f'<a href="#mf-fd-vs-mf" class="btn-xs btn-copy">Compare Arbitrage (E) ↘</a>'
-        f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["units"]:.3f}\')">Redeem in ICICI Direct</button>'
+        f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({_e(json.dumps(x["name"]))}, \'{x["units"]:.3f}\')">Redeem in ICICI Direct</button>'
         f'</div></td>'
         f'</tr>'
         for x in mf["debt_regular"]
@@ -3219,7 +3416,7 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<td>{_badge_for_action(d_badge_act, d_lbl)}'
             f'<div class="muted" style="margin-top:4px">{_e(d_reason)}</div>'
             f'<div class="action-btns">'
-            f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'SIP / Top-up in Coin\')">Open / SIP in Coin ↗</button>'
+            f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(x["name"]))}, \'SIP / Top-up in Coin\')">Open / SIP in Coin ↗</button>'
             f'<button type="button" class="btn-xs btn-copy" onclick="openMfStudyDetail(\'varsity\', {_e(json.dumps(x["name"]))})">Varsity Metrics ↘</button>'
             f'</div></td>'
             f'</tr>'
@@ -3234,7 +3431,7 @@ def render_mutual_funds_page(data: dict) -> str:
         f'<td class="num">{_inr(r["req_sip"])}/mo</td>'
         f'<td>{_e(r["preferred_fund"])}'
         f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
-        f'onclick="executeCoinAction({json.dumps(r["preferred_fund"])}, \'Start SIP {_inr(r["alloc_sip"])}/mo\')">Start SIP in Coin ↗</button></div></td>'
+        f'onclick="executeCoinAction({_e(json.dumps(r["preferred_fund"]))}, \'Start SIP {_inr(r["alloc_sip"])}/mo\')">Start SIP in Coin ↗</button></div></td>'
         f'</tr>'
         for r in mf["allocations"]
     )
@@ -3374,21 +3571,21 @@ def render_mutual_funds_page(data: dict) -> str:
         if c["plan_type"] == "Regular" and c["switch_units"] > 0:
             exec_btn = (
                 f'<div class="action-btns">'
-                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(c["name"])}, \'{c["switch_units"]:.3f}\')">Switch {c["switch_units"]:,.1f} ICICI</button>'
-                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(c["passive_call"])}, \'Buy Direct in Coin\')">Coin Direct</button>'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({_e(json.dumps(c["name"]))}, \'{c["switch_units"]:.3f}\')">Switch {c["switch_units"]:,.1f} ICICI</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(c["passive_call"]))}, \'Buy Direct in Coin\')">Coin Direct</button>'
                 f'</div>'
             )
         elif fk == "BUY":
             exec_btn = (
                 f'<div class="action-btns">'
-                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(c["name"])}, \'BUY / SIP in Zerodha Coin\')">Coin BUY / SIP ↗</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(c["name"]))}, \'BUY / SIP in Zerodha Coin\')">Coin BUY / SIP ↗</button>'
                 f'</div>'
             )
         elif fk == "SELL":
             exec_btn = (
                 f'<div class="action-btns">'
-                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(c["name"])}, \'{c["units"]:.3f}\')">Exit ICICI All</button>'
-                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(c["passive_call"])}, \'Rebuy Direct in Coin\')">Rebuy Direct</button>'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({_e(json.dumps(c["name"]))}, \'{c["units"]:.3f}\')">Exit ICICI All</button>'
+                f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(c["passive_call"]))}, \'Rebuy Direct in Coin\')">Rebuy Direct</button>'
                 f'</div>'
             )
         else:
@@ -4462,7 +4659,7 @@ def render_opportunities_page(data: dict) -> str:
         )
         pillars = qe.get("pillars") or []
         pillars_html = "".join(
-            f'<button type="button" class="sig-pill" title="Click to explain: {_e(pl)}" onclick="explainOppIps({json.dumps(sym)}, {json.dumps(str(pl))})">{_e(pl)} ⓘ</button>'
+            f'<button type="button" class="sig-pill" title="Click to explain: {_e(pl)}" onclick="explainOppIps({_e(json.dumps(sym))}, {_e(json.dumps(str(pl)))})">{_e(pl)} ⓘ</button>'
             for pl in pillars
         )
         q_axis_lbl = "Liquidity Score" if r.get("is_etf") else "Quality"
@@ -4470,7 +4667,7 @@ def render_opportunities_page(data: dict) -> str:
         t_cls = "sig-pill-good" if "IMPROVING" in str(traj).upper() or "PASSIVE" in str(traj).upper() else ("sig-pill-warn" if "STRUCTURAL" in str(traj).upper() or "INSUFFICIENT" in str(traj).upper() else "")
         v_cls = "sig-pill-good" if any(k in str(val_lbl).upper() for k in ("FAIR", "ATTRACTIVE")) else ("sig-pill-warn" if any(k in str(val_lbl).upper() for k in ("RICH", "PEAK", "NEGEPS")) else "")
         cov_cls = "sig-pill-warn" if (cov is not None and cov < 55) else ""
-        sym_js = json.dumps(sym)
+        sym_js = _e(json.dumps(sym))
         axes_html = (
             f'<div class="sig-pills" style="margin-bottom:4px">'
             f'<button type="button" class="sig-pill {q_cls}" title="Explain Axis 1 ({q_axis_lbl})" onclick="explainOppIps({sym_js}, \'QUALITY\')"><strong>{q_axis_lbl}:</strong> {_e(qual if qual is not None else "N/A")}/100 ⓘ</button>'
