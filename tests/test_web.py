@@ -439,6 +439,11 @@ class WebDashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("6. Opportunities", html)
         self.assertIn("6. Watchlist &amp; Investment Opportunities", html)
+        self.assertIn('id="etf-redeploy"', html)
+        self.assertIn("NIFTYBEES", html)
+        self.assertIn("MID150BEES", html)
+        self.assertIn("JUNIORBEES", html)
+        self.assertIn("LIQUIDCASE", html)
 
         # Add a watchlist symbol via POST /api/watchlist
         add_req = urllib.request.Request(

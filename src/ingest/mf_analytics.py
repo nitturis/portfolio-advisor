@@ -368,6 +368,69 @@ def fetch_nse_etf_liquidity(
     }
 
 
+def fetch_nse_etf_bulk_map(raw_json_text: str | None = None) -> dict[str, dict]:
+    """Fetch live NSE `/api/etf` table covering LTP, NAV, iNAV premium %, turnover (Cr), and 30d/1Y returns."""
+    if raw_json_text is None:
+        from src.ingest.fundamentals import NseSession
+
+        sess = NseSession()
+        raw_json_text = sess.get_text("https://www.nseindia.com/api/etf")
+    payload = json.loads(raw_json_text or "{}")
+    rows = payload.get("data") or []
+    out: dict[str, dict] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        sym = str(r.get("symbol") or "").strip().upper()
+        if not sym:
+            continue
+        try:
+            ltp_f = float(r.get("ltP") or 0) or None
+        except (TypeError, ValueError):
+            ltp_f = None
+        try:
+            nav_f = float(r.get("nav") or 0) or None
+        except (TypeError, ValueError):
+            nav_f = None
+        prem_pct = round((ltp_f - nav_f) / nav_f * 100.0, 2) if (ltp_f and nav_f and nav_f > 0) else None
+        try:
+            trd_raw = r.get("trdVal") or (r.get("meta") or {}).get("trdVal") or 0
+            turnover_cr = round(float(trd_raw) / 1e7, 2)
+        except (TypeError, ValueError):
+            turnover_cr = None
+        try:
+            chg_30d = round(float(r.get("perChange30d")), 2) if r.get("perChange30d") not in (None, "", "-") else None
+        except (TypeError, ValueError):
+            chg_30d = None
+        try:
+            chg_365d = round(float(r.get("perChange365d")), 2) if r.get("perChange365d") not in (None, "", "-") else None
+        except (TypeError, ValueError):
+            chg_365d = None
+
+        if prem_pct is not None and abs(prem_pct) > 1.5:
+            status = f"RICH iNAV PREMIUM ({prem_pct:+.1f}%) — AVOID / LIMIT"
+        elif turnover_cr is not None and turnover_cr < 1.5:
+            status = f"THIN TURNOVER (Rs. {turnover_cr:.1f}Cr) — PREFER DIRECT INDEX MF"
+        elif ltp_f:
+            status = "LIQUID / FAIR (Place Limit Near iNAV)"
+        else:
+            status = "VERIFY iNAV ON NSE BEFORE ORDER"
+
+        out[sym] = {
+            "symbol": sym,
+            "ltp": ltp_f,
+            "inav": nav_f,
+            "premium_pct": prem_pct,
+            "spread_pct": abs(prem_pct) if prem_pct is not None else None,
+            "turnover_cr": turnover_cr,
+            "per_change_30d": chg_30d,
+            "per_change_365d": chg_365d,
+            "asset": str(r.get("assets") or "").strip(),
+            "status": status,
+        }
+    return out
+
+
 def load_mf_analytics_cache(cache_path: str) -> dict[str, dict]:
     if not cache_path or not os.path.exists(cache_path):
         return {}

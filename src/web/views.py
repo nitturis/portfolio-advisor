@@ -1968,6 +1968,15 @@ def render_stocks_page(data: dict) -> str:
             '<div class="alert-item alert-ok"><strong>Sector Concentration (Rule C):</strong> '
             'No Direct Equity sector exceeds 20% or 4+ crowded positions.</div>'
         )
+    sell_proc = float(st.get("sell_proceeds_est") or 0.0)
+    if sell_proc > 0:
+        guardrails_html.append(
+            f'<div class="alert-item"><strong>[POST-SELL ETF REDEPLOYMENT PLAN]</strong> '
+            f'Executing recommended SELLs/TRIMs frees ~<strong>{_inr(sell_proc)}</strong>. '
+            f'Avoid adding single-stock clutter — redeploy into liquid Core &amp; Cash ETFs '
+            f'(<code>LIQUIDCASE</code>, <code>NIFTYBEES</code>, <code>MID150BEES</code>, <code>JUNIORBEES</code>) using '
+            f'<a href="/opportunities#etf-redeploy" style="text-decoration:underline"><strong>Tab 6: ETF Redeployment Plan ↗</strong></a>.</div>'
+        )
 
     sec_summary = st.get("sector_summary") or []
     sec_rows_list: list[str] = []
@@ -4179,9 +4188,10 @@ def render_opportunities_page(data: dict) -> str:
             if r["held_qty"] > 0 else f"<div>Not held</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
         )
         pillars_html = "".join(f'<span class="sig-pill" style="cursor:default">{_e(pl)}</span>' for pl in (qe.get("pillars") or []))
+        q_axis_lbl = "Liquidity Score" if r.get("is_etf") else "Quality"
         axes_html = (
             f'<div class="sig-pills" style="margin-bottom:4px">'
-            f'<span class="sig-pill sig-pill-good" style="cursor:default"><strong>Quality:</strong> {_e(qual if qual is not None else "N/A")}/100</span>'
+            f'<span class="sig-pill sig-pill-good" style="cursor:default"><strong>{q_axis_lbl}:</strong> {_e(qual if qual is not None else "N/A")}/100</span>'
             f'<span class="sig-pill" style="cursor:default"><strong>Trajectory:</strong> {_e(traj)}</span>'
             f'<span class="sig-pill" style="cursor:default"><strong>Valuation:</strong> {_e(val_lbl)}</span>'
             f'<span class="sig-pill" style="cursor:default">Cov {_e(cov)}%</span>'
@@ -4222,9 +4232,70 @@ def render_opportunities_page(data: dict) -> str:
         )
 
     cap_note = (
-        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>Why New Direct BUYs Are Paused (IPS Stock Cap):</strong> You hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities vs the <strong>15–20</strong> IPS limit. Strong existing core holdings below the 8% cap qualify for <strong>BUY / ACCUMULATE</strong>, while new tickers scoring &ge; 68 show as <strong>WATCH (IPS &gt;20 Stock Cap)</strong> with replacement quantities to fund after executing exits on <a href="/stocks">Tab 2: Stocks &amp; ETFs</a>. Monthly fresh capital is routed to your Goal SIPs on <a href="/mutual-funds">Tab 3: Mutual Funds</a>.</div>'
+        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>Why New Direct BUYs Are Paused (IPS Stock Cap):</strong> You hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities vs the <strong>15–20</strong> IPS limit. Strong existing core holdings below the 8% cap qualify for <strong>BUY / ACCUMULATE</strong>, liquid passive <strong>ETFs</strong> below qualify immediately for <strong>Post-Sell Redeployment</strong>, and new single stocks scoring &ge; 68 show as <strong>WATCH (IPS &gt;20 Stock Cap)</strong>.</div>'
         if opp.get("stock_cap_alert") else ""
     )
+
+    redeploy = opp.get("redeploy_plan") or {}
+    redeploy_buckets = redeploy.get("buckets") or []
+    re_rows_list: list[str] = []
+    for b in redeploy_buckets:
+        ltp_b = float(b.get("ltp") or 0.0)
+        inav_b = b.get("inav")
+        prem_b = b.get("premium_pct")
+        trd_b = b.get("turnover_cr")
+        px_b_html = (
+            f"<div><strong>{_inr(ltp_b)}</strong></div>"
+            + (f'<div class="muted">iNAV Rs. {float(inav_b):,.2f} ({prem_b:+.2f}%)</div>' if inav_b and prem_b is not None else '<div class="muted">Check iNAV on NSE</div>')
+            if ltp_b > 0 else '<div class="muted">Click Refresh Watchlist</div>'
+        )
+        trd_html = (
+            f"<strong>Rs. {float(trd_b):,.1f} Cr/d</strong>"
+            + (f'<div class="muted">1Y {float(b["chg_365d"]):+.1f}%</div>' if b.get("chg_365d") is not None else "")
+            if trd_b is not None else '<span class="muted">-</span>'
+        )
+        b_qty = int(b.get("buy_qty") or 0)
+        exec_b = (
+            _broker_action_buttons("Zerodha", b["symbol"], "BUY", b_qty, ltp_b, label=f"Kite BUY {b_qty}")
+            if b_qty > 0 else '<span class="muted">Refresh prices for Qty</span>'
+        )
+        re_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(b["symbol"])}</strong><div class="muted">{_e(b["name"])} · {_e(b["role"])}</div></td>'
+            f'<td>{px_b_html}</td>'
+            f'<td class="num">{trd_html}</td>'
+            f'<td class="num"><strong>{b["alloc_pct"]}%</strong></td>'
+            f'<td class="num"><strong>{_inr(b["target_amt"])}</strong></td>'
+            f'<td>{exec_b}</td>'
+            f'</tr>'
+        )
+    re_budget = float(redeploy.get("planning_budget") or 0.0)
+    re_sub = (
+        f'Based on ~<strong>{_inr(redeploy.get("sell_proceeds_est", 0))}</strong> estimated SELL/TRIM proceeds'
+        if not redeploy.get("is_sample_budget")
+        else f'Sample split per <strong>{_inr(re_budget)}</strong> freed after sells'
+    )
+    eq_tilt = (
+        f'Effective Equity is <strong>{redeploy.get("actual_eq_pct")}%</strong> vs <strong>{redeploy.get("target_eq_pct")}%</strong> target — tilts <strong>35% Liquid Cash ETF + 65% Core Index ETFs</strong>.'
+        if redeploy.get("eq_overweight")
+        else 'Balanced 85% Core Index ETFs + 15% Liquid Cash ETF split.'
+    )
+    redeploy_card = f"""
+    <section id="etf-redeploy" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Post-Sell ETF Redeployment Plan (After Executing SELLs / TRIMs)</h2>
+          <p class="card-sub">{re_sub} · {eq_tilt} Always use <strong>LIMIT orders</strong> near iNAV; avoid <code>MAFANG</code>/<code>MON100</code> (rich premiums), extra <code>GOLDBEES</code>, and <code>BANKBEES</code> (banking overweight).</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Recommended ETF &amp; Role</th><th>LTP &amp; iNAV Prem</th><th class="num">NSE Turnover</th><th class="num">Alloc %</th><th class="num">Target Amount</th><th>Limit Buy on Zerodha</th></tr></thead>
+          <tbody>{''.join(re_rows_list)}</tbody>
+        </table>
+      </div>
+    </section>
+    """
 
     body = f"""
     <div class="page-header">
@@ -4252,6 +4323,7 @@ def render_opportunities_page(data: dict) -> str:
     </section>
 
     {cap_note}
+    {redeploy_card}
 
     <section class="card">
       <div class="card-header"><h2 class="card-title">Add or Update Watchlist Candidate</h2></div>

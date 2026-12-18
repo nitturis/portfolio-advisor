@@ -197,6 +197,44 @@ class PathAExtensionsTests(unittest.TestCase):
         self.assertEqual(rows_by_sym["CAPBREACH"]["opp_call"], "AT 8% CAP LIMIT (HOLD)")
         self.assertEqual(rows_by_sym["CAPBREACH"]["buy_qty"], 0)
 
+    def test_post_sell_etf_redeploy_plan_and_bulk_etf_parser(self) -> None:
+        from src.analytics.reports import build_opportunities_data
+        from src.ingest.mf_analytics import fetch_nse_etf_bulk_map
+
+        raw_nse_etf = """{"data": [
+            {"symbol": "NIFTYBEES", "ltP": "294.40", "nav": "292.86", "trdVal": 1607700000, "perChange30d": 1.04, "perChange365d": 0.31, "assets": "Nifty 50"},
+            {"symbol": "MID150BEES", "ltP": "236.50", "nav": "235.45", "trdVal": 87700000, "perChange30d": 0.61, "perChange365d": 4.48, "assets": "Nifty Midcap 150"},
+            {"symbol": "LIQUIDCASE", "ltP": "117.53", "nav": "117.47", "trdVal": 1984900000, "perChange30d": 0.45, "perChange365d": 5.01, "assets": "Liquid"},
+            {"symbol": "MAFANG", "ltP": "241.46", "nav": "156.71", "trdVal": 89700000, "perChange30d": 3.31, "perChange365d": 41.93, "assets": "NYSE FANG+"}
+        ]}"""
+        etf_map = fetch_nse_etf_bulk_map(raw_json_text=raw_nse_etf)
+        self.assertAlmostEqual(etf_map["MAFANG"]["premium_pct"], 54.08)
+        self.assertGreater(etf_map["NIFTYBEES"]["turnover_cr"], 150.0)
+
+        holdings = pd.DataFrame([
+            {"broker": "Zerodha", "symbol": f"S{i}", "name": f"Stock {i}", "asset_class": "Direct Equity", "qty": 10, "current_value": 5000.0}
+            for i in range(25)
+        ])
+        opp = build_opportunities_data(
+            watchlist={"items": [{"symbol": "NIFTYBEES", "target_price": 0, "thesis": "Core"}, {"symbol": "MAFANG", "target_price": 0, "thesis": "US"}]},
+            holdings=holdings,
+            investable_net_worth=2000000.0,
+            ref_date=date(2026, 12, 18),
+            etf_liquidity=etf_map,
+            sell_proceeds_est=100000.0,
+            actual_eq_pct=57.1,
+            target_eq_pct=53.0,
+        )
+        rows_by_sym = {r["symbol"]: r for r in opp["items"]}
+        self.assertEqual(rows_by_sym["NIFTYBEES"]["opp_kind"], "BUY")
+        self.assertEqual(rows_by_sym["MAFANG"]["opp_kind"], "AVOID")
+        rp = opp["redeploy_plan"]
+        self.assertTrue(rp["eq_overweight"])
+        bmap = {b["symbol"]: b for b in rp["buckets"]}
+        self.assertEqual(bmap["LIQUIDCASE"]["alloc_pct"], 35)
+        self.assertEqual(bmap["NIFTYBEES"]["alloc_pct"], 35)
+        self.assertGreater(bmap["NIFTYBEES"]["buy_qty"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

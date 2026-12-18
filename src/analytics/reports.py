@@ -2522,6 +2522,14 @@ def write_all_reports(
     }
 
 
+def _is_etf_symbol(sym: str) -> bool:
+    u = str(sym or "").strip().upper()
+    return (
+        any(k in u for k in ("BEES", "IETF", "ETF", "LIQUIDCASE"))
+        or u in ("MON100", "MAFANG", "NIFTYBEES", "JUNIORBEES", "MID150BEES", "BANKBEES", "NEXT50IETF", "BSE500IETF")
+    )
+
+
 def build_opportunities_data(
     watchlist: dict | None,
     holdings: pd.DataFrame,
@@ -2531,11 +2539,16 @@ def build_opportunities_data(
     verifications: dict[str, dict] | None = None,
     sector_kpis: dict[str, dict] | None = None,
     price_map: dict[str, float] | None = None,
+    etf_liquidity: dict[str, dict] | None = None,
+    sell_proceeds_est: float = 0.0,
+    actual_eq_pct: float | None = None,
+    target_eq_pct: float | None = None,
 ) -> dict:
-    """Evaluate Watchlist / New Investment Opportunities against IPS 3-axis quality, cap & margin-of-safety."""
+    """Evaluate Watchlist / New Investment Opportunities & Post-Sell ETF Redeployment Plan."""
     items_raw = (watchlist or {}).get("items") or []
     fund_map = fundamentals or {}
     sk_map = sector_kpis or {}
+    etf_liq_map = etf_liquidity or {}
     verif_map = enrich_verifications_with_freshness(verifications or {})
     px_map = price_map or {}
 
@@ -2554,8 +2567,66 @@ def build_opportunities_data(
 
     nw = max(0.0, float(investable_net_worth or 0.0))
     cap_limit = 0.08 * nw if nw > 0 else 250000.0
-    evaluated: list[dict] = []
 
+    # Post-Sell ETF Redeployment Plan (triggered by Stock SELL / TRIM proceeds)
+    proceeds = max(0.0, float(sell_proceeds_est or 0.0))
+    planning_budget = proceeds if proceeds > 0 else 100000.0
+    eq_overweight = (
+        actual_eq_pct is not None
+        and target_eq_pct is not None
+        and float(actual_eq_pct) > float(target_eq_pct) + 1.0
+    )
+    if eq_overweight:
+        redeploy_weights = [
+            ("LIQUIDCASE", "Zerodha Nifty 1D Rate Liquid ETF", 35, "Cash / Liquid Buffer — pulls equity overweight back toward target %"),
+            ("NIFTYBEES", "Nippon India ETF Nifty 50 BeES", 35, "Large-Cap Core Anchor (~Rs. 160Cr+/day liquidity, flat 1Y valuation)"),
+            ("MID150BEES", "Nippon India ETF Nifty Midcap 150", 20, "1-ticker diversified Midcap growth replacing fragmented small stocks"),
+            ("JUNIORBEES", "Nippon India ETF Nifty Next 50", 10, "Liquid Nifty Next 50 growth kicker"),
+        ]
+    else:
+        redeploy_weights = [
+            ("NIFTYBEES", "Nippon India ETF Nifty 50 BeES", 45, "Large-Cap Core Anchor (~Rs. 160Cr+/day liquidity, flat 1Y valuation)"),
+            ("MID150BEES", "Nippon India ETF Nifty Midcap 150", 25, "1-ticker diversified Midcap growth replacing fragmented small stocks"),
+            ("JUNIORBEES", "Nippon India ETF Nifty Next 50", 15, "Liquid Nifty Next 50 growth kicker"),
+            ("LIQUIDCASE", "Zerodha Nifty 1D Rate Liquid ETF", 15, "Liquid dry powder for dips & emergencies"),
+        ]
+
+    redeploy_buckets: list[dict] = []
+    redeploy_amt_by_sym: dict[str, float] = {}
+    for sym_e, name_e, pct_w, role_e in redeploy_weights:
+        liq = etf_liq_map.get(sym_e) or {}
+        ltp_e = float(liq.get("ltp") or px_map.get(sym_e) or (fund_map.get(sym_e) or {}).get("last_price") or 0.0)
+        inav_e = liq.get("inav")
+        prem_e = liq.get("premium_pct")
+        trd_e = liq.get("turnover_cr")
+        target_amt = round(planning_budget * pct_w / 100.0, 0)
+        redeploy_amt_by_sym[sym_e] = target_amt
+        qty_e = int(target_amt // ltp_e) if ltp_e > 0 else 0
+        redeploy_buckets.append({
+            "symbol": sym_e,
+            "name": name_e,
+            "alloc_pct": pct_w,
+            "target_amt": target_amt,
+            "ltp": round(ltp_e, 2),
+            "inav": round(float(inav_e), 2) if inav_e else None,
+            "premium_pct": prem_e,
+            "turnover_cr": trd_e,
+            "chg_365d": liq.get("per_change_365d"),
+            "buy_qty": qty_e,
+            "role": role_e,
+        })
+
+    redeploy_plan = {
+        "sell_proceeds_est": round(proceeds, 0),
+        "planning_budget": round(planning_budget, 0),
+        "is_sample_budget": proceeds <= 0,
+        "eq_overweight": eq_overweight,
+        "actual_eq_pct": round(float(actual_eq_pct), 1) if actual_eq_pct is not None else None,
+        "target_eq_pct": round(float(target_eq_pct), 1) if target_eq_pct is not None else None,
+        "buckets": redeploy_buckets,
+    }
+
+    evaluated: list[dict] = []
     for item in items_raw:
         sym = str(item.get("symbol") or "").strip().upper()
         if not sym:
@@ -2565,12 +2636,98 @@ def build_opportunities_data(
         fund = fund_map.get(sym)
         sk = sk_map.get(sym)
         ai_raw = verif_map.get(sym)
-
-        cmp_px = float((fund or {}).get("last_price") or px_map.get(sym) or 0.0)
         held_val = held_val_by_sym.get(sym, 0.0)
         held_qty = held_qty_by_sym.get(sym, 0)
         cap_room = max(0.0, cap_limit - held_val)
 
+        if _is_etf_symbol(sym):
+            liq = etf_liq_map.get(sym) or {}
+            cmp_px = float(liq.get("ltp") or (fund or {}).get("last_price") or px_map.get(sym) or 0.0)
+            inav_v = liq.get("inav")
+            prem_v = liq.get("premium_pct")
+            trd_cr = liq.get("turnover_cr")
+            chg_365d = liq.get("per_change_365d")
+            mos_pct = ((target_price - cmp_px) / target_price * 100.0) if (target_price > 0 and cmp_px > 0) else None
+
+            etf_score = 50
+            if trd_cr is not None:
+                etf_score += 25 if trd_cr >= 10.0 else (15 if trd_cr >= 2.0 else 0)
+            elif liq.get("ltp"):
+                etf_score += 15
+            if prem_v is not None:
+                if abs(prem_v) <= 0.75:
+                    etf_score += 20
+                elif abs(prem_v) <= 1.5:
+                    etf_score += 10
+                elif prem_v > 2.0:
+                    etf_score -= 30
+            elif liq.get("ltp"):
+                etf_score += 10
+            etf_score = max(0, min(100, etf_score))
+
+            etf_pillars: list[str] = []
+            if trd_cr is not None:
+                etf_pillars.append(f"Turnover Rs. {trd_cr:.1f}Cr/day")
+            if inav_v is not None:
+                etf_pillars.append(f"iNAV Rs. {float(inav_v):.2f}")
+            if prem_v is not None:
+                etf_pillars.append(f"Prem {prem_v:+.2f}%")
+            if chg_365d is not None:
+                etf_pillars.append(f"1Y {chg_365d:+.1f}%")
+            if not etf_pillars:
+                etf_pillars.append("Click Refresh Watchlist for live NSE ETF iNAV")
+
+            if prem_v is not None and prem_v > 2.0:
+                opp_call = f"AVOID PREMIUM ({prem_v:+.1f}% vs iNAV)"
+                opp_kind = "AVOID"
+            elif ("GOLD" in sym or "SILVER" in sym) and held_val >= 300000:
+                opp_call = "HOLD / METALS ALREADY COVERED"
+                opp_kind = "HOLD"
+            elif trd_cr is not None and trd_cr < 1.5:
+                opp_call = f"WATCH / THIN ETF (Rs. {trd_cr:.1f}Cr)"
+                opp_kind = "WATCH"
+            else:
+                opp_call = "BUY / REDEPLOY (ETF)"
+                opp_kind = "BUY"
+
+            alloc_budget = redeploy_amt_by_sym.get(sym) or min(25000.0, cap_room)
+            buy_qty = max(1, int(alloc_budget // cmp_px)) if (opp_kind == "BUY" and cmp_px > 0 and alloc_budget >= cmp_px) else 0
+            qe = {
+                "symbol": sym,
+                "score": etf_score,
+                "coverage_pct": 100 if liq else 65,
+                "quality_score": etf_score,
+                "trajectory": "PASSIVE INDEX / ETF",
+                "valuation_label": f"iNAV Prem {prem_v:+.2f}%" if prem_v is not None else "Use Limit Near iNAV",
+                "final_call": opp_call,
+                "action_kind": "INVEST" if opp_kind == "BUY" else ("HOLD" if opp_kind == "HOLD" else "TRIM"),
+                "pillars": etf_pillars,
+            }
+            ident_o = id_by_sym_opp.get(sym, {})
+            evaluated.append({
+                "symbol": sym,
+                "is_etf": True,
+                "company_name": ident_o.get("company_name") or liq.get("asset") or sym,
+                "isin": ident_o.get("isin") or "",
+                "broker_symbol": ident_o.get("broker_symbol") or sym,
+                "cmp": round(cmp_px, 2),
+                "target_price": round(target_price, 2),
+                "mos_pct": round(mos_pct, 1) if mos_pct is not None else None,
+                "thesis": thesis,
+                "held_qty": held_qty,
+                "held_val": round(held_val, 0),
+                "cap_room": round(cap_room, 0),
+                "sig_verdict": "ETF / Passive",
+                "sig_summary": liq.get("status") or "",
+                "quant_eval": qe,
+                "ai_verdict": extract_ai_verdict_gist(ai_raw),
+                "opp_call": opp_call,
+                "opp_kind": opp_kind,
+                "buy_qty": buy_qty,
+            })
+            continue
+
+        cmp_px = float((fund or {}).get("last_price") or px_map.get(sym) or 0.0)
         sig = assess_stock_signal(fund, is_loss=False, is_micro=False)
         qe = evaluate_pre_exit_quantitatively(
             sym,
@@ -2609,6 +2766,7 @@ def build_opportunities_data(
         ident_o = id_by_sym_opp.get(sym, {})
         evaluated.append({
             "symbol": sym,
+            "is_etf": False,
             "company_name": ident_o.get("company_name") or _format_company_name((fund or {}).get("company_name") or (fund or {}).get("scr_company_name"), sym),
             "isin": ident_o.get("isin") or str((fund or {}).get("isin") or "").strip().upper(),
             "broker_symbol": ident_o.get("broker_symbol") or sym,
@@ -2634,6 +2792,7 @@ def build_opportunities_data(
         "ref_date": str(ref_date),
         "unique_eq_count": unique_eq_count,
         "stock_cap_alert": unique_eq_count > 20,
+        "redeploy_plan": redeploy_plan,
         "items": evaluated,
         "buy_count": sum(1 for r in evaluated if r["opp_kind"] == "BUY"),
         "watch_count": sum(1 for r in evaluated if r["opp_kind"] == "WATCH"),

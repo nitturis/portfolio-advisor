@@ -1,6 +1,26 @@
 {
   "items": [
     {
+      "symbol": "NIFTYBEES",
+      "target_price": 0,
+      "thesis": "Post-Sell ETF Core (Nifty 50): ~Rs. 160Cr+ daily NSE turnover, low iNAV spread; consolidate large-cap exposure"
+    },
+    {
+      "symbol": "MID150BEES",
+      "target_price": 0,
+      "thesis": "Post-Sell ETF Growth (Nifty Midcap 150): 1-ticker replacement for fragmented mid/small stock clutter"
+    },
+    {
+      "symbol": "JUNIORBEES",
+      "target_price": 0,
+      "thesis": "Post-Sell ETF Next 50 (Nifty Next 50): high-turnover complement to Nifty 50"
+    },
+    {
+      "symbol": "LIQUIDCASE",
+      "target_price": 0,
+      "thesis": "Post-Sell Cash/Debt Parking (Nifty 1D Rate Growth ETF): park excess equity sell proceeds when Equity > Target %"
+    },
+    {
       "symbol": "HDFCBANK",
       "target_price": 0,
       "thesis": "Large private bank compounder; monitor NIM & GNPA stability"

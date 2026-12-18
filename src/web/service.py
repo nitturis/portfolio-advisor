@@ -66,6 +66,7 @@ from src.ingest.market_data import (
     resolve_yahoo_ticker,
 )
 from src.ingest.mf_analytics import (
+    fetch_nse_etf_bulk_map,
     fetch_nse_etf_liquidity,
     load_mf_analytics_cache,
     refresh_mf_analytics,
@@ -292,17 +293,30 @@ def load_portfolio_dashboard(
         sector_kpis = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
         etf_liq_path = os.path.join(os.path.dirname(cfg.mf_analytics_cache_path) or ".", "etf_liquidity.json")
         etf_liquidity: dict[str, dict] = load_json(etf_liq_path) if os.path.exists(etf_liq_path) else {}
-        if refresh_live and not holdings.empty:
-            etf_df = holdings[
-                (~holdings.apply(is_mutual_fund_row, axis=1))
-                & (holdings["asset_class"].isin(["Equity ETF / Index", "Gold & Silver"]))
-            ]
-            if not etf_df.empty:
-                etf_syms = sorted({str(s).strip().upper() for s in etf_df["symbol"].tolist() if str(s).strip()})
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    for sym_e, liq_data in pool.map(lambda s: (s, fetch_nse_etf_liquidity(s)), etf_syms):
-                        if liq_data:
-                            etf_liquidity[sym_e] = liq_data
+        if refresh_live:
+            try:
+                bulk_etf = fetch_nse_etf_bulk_map()
+                if bulk_etf:
+                    etf_liquidity.update(bulk_etf)
+            except Exception:
+                pass
+            if not holdings.empty:
+                etf_df = holdings[
+                    (~holdings.apply(is_mutual_fund_row, axis=1))
+                    & (holdings["asset_class"].isin(["Equity ETF / Index", "Gold & Silver"]))
+                ]
+                if not etf_df.empty:
+                    missing_etf = [
+                        str(s).strip().upper()
+                        for s in etf_df["symbol"].tolist()
+                        if str(s).strip() and str(s).strip().upper() not in etf_liquidity
+                    ]
+                    if missing_etf:
+                        with ThreadPoolExecutor(max_workers=4) as pool:
+                            for sym_e, liq_data in pool.map(lambda s: (s, fetch_nse_etf_liquidity(s)), missing_etf):
+                                if liq_data:
+                                    etf_liquidity[sym_e] = liq_data
+            if etf_liquidity:
                 os.makedirs(os.path.dirname(etf_liq_path) or ".", exist_ok=True)
                 with open(etf_liq_path, "w", encoding="utf-8") as f:
                     json.dump(etf_liquidity, f, indent=2)
@@ -405,6 +419,13 @@ def load_portfolio_dashboard(
     stocks["outcome_summary"] = outcome_summary
     stocks["latest_decisions"] = latest_decisions_by_symbol(dec_hist)
 
+    sell_proceeds_est = 0.0
+    for grp_k in ("loss_tails", "micro_gains", "core_positions", "cross_accounts"):
+        for r in (stocks.get(grp_k) or []):
+            if str(r.get("action_kind") or "").upper() in ("SELL", "TRIM") and float(r.get("sell_qty") or 0) > 0:
+                sell_proceeds_est += float(r.get("sell_amt") or 0.0)
+    stocks["sell_proceeds_est"] = round(sell_proceeds_est, 0)
+
     watchlist = load_json(cfg.watchlist_path)
     opportunities = build_opportunities_data(
         watchlist,
@@ -415,6 +436,10 @@ def load_portfolio_dashboard(
         verifications=cached_verifs,
         sector_kpis=sector_kpis,
         price_map=price_map,
+        etf_liquidity=etf_liquidity,
+        sell_proceeds_est=sell_proceeds_est,
+        actual_eq_pct=summary.get("actual_eq_pct"),
+        target_eq_pct=summary.get("target_eq_pct"),
     )
     mutual_funds = build_mutual_funds_data(
         holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats, etf_liquidity=etf_liquidity, fds=fds
@@ -853,8 +878,24 @@ def refresh_watchlist_metrics(
         fund_map = load_fundamentals_cache(cfg.fundamentals_cache_path)
         sk_map = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
         shared_sess = NseSession()
+        etf_liq_path = os.path.join(os.path.dirname(cfg.mf_analytics_cache_path) or ".", "etf_liquidity.json")
+        etf_liq: dict[str, dict] = load_json(etf_liq_path) if os.path.exists(etf_liq_path) else {}
+        try:
+            bulk_etf = fetch_nse_etf_bulk_map()
+            if bulk_etf:
+                etf_liq.update(bulk_etf)
+                os.makedirs(os.path.dirname(etf_liq_path) or ".", exist_ok=True)
+                with open(etf_liq_path, "w", encoding="utf-8") as f:
+                    json.dump(etf_liq, f, indent=2)
+        except Exception:
+            pass
 
-        syms = [str(it.get("symbol") or "").strip().upper() for it in items if str(it.get("symbol") or "").strip()]
+        syms = [
+            str(it.get("symbol") or "").strip().upper()
+            for it in items
+            if str(it.get("symbol") or "").strip()
+            and not any(k in str(it.get("symbol") or "").upper() for k in ("BEES", "IETF", "ETF", "LIQUIDCASE"))
+        ]
 
         def _fetch_one(sym: str) -> tuple[str, dict | None, dict | None]:
             try:
