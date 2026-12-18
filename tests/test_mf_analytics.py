@@ -152,15 +152,22 @@ class MfAnalyticsTests(unittest.TestCase):
         self.assertLess(liq["spread_pct"], 0.15)
         self.assertIn("LIQUID / FAIR", liq["status"])
 
-        # 4. Passive audit inside build_mutual_funds_data
+        # 4. Passive audit inside build_mutual_funds_data (splits same ETF held across ICICI & Zerodha)
         holdings = pd.DataFrame([
             {"broker": "ICICI Direct", "name": "SBI Large Cap Fund - Growth", "symbol": "SBILC", "isin": "", "asset_class": "Equity MF", "plan_type": "Regular", "qty": 100.0, "avg_price": 80.0, "current_price": 100.0, "invested_value": 8000.0, "current_value": 10000.0, "unrealized_pnl": 2000.0},
-            {"broker": "Zerodha", "name": "NEXT50IETF", "symbol": "NEXT50IETF", "isin": "", "asset_class": "Equity ETF / Index", "plan_type": "Equity", "qty": 50.0, "avg_price": 600.0, "current_price": 620.0, "invested_value": 30000.0, "current_value": 31000.0, "unrealized_pnl": 1000.0},
+            {"broker": "ICICI Direct", "name": "NIPPON INDIA ETF GOLD BEES", "symbol": "GOLDBEES", "broker_symbol": "GOLDEX", "isin": "", "asset_class": "Gold & Silver", "plan_type": "N/A", "qty": 10.0, "avg_price": 90.0, "current_price": 100.0, "invested_value": 900.0, "current_value": 1000.0, "unrealized_pnl": 100.0},
+            {"broker": "Zerodha", "name": "NEXT50IETF", "symbol": "NEXT50IETF", "broker_symbol": "NEXT50IETF", "isin": "", "asset_class": "Equity ETF / Index", "plan_type": "Equity", "qty": 50.0, "avg_price": 600.0, "current_price": 620.0, "invested_value": 30000.0, "current_value": 31000.0, "unrealized_pnl": 1000.0},
         ])
-        mf_data = build_mutual_funds_data(holdings, {"investor": {"monthly_surplus": 50000}, "goals": []}, date(2026, 12, 17), etf_liquidity={"NEXT50IETF": liq})
+        mf_data = build_mutual_funds_data(holdings, {"investor": {"monthly_surplus": 50000}, "goals": [], "broker_tax_buckets": {"ICICI Direct": "Self (Primary PAN)", "Zerodha": "Spouse (Wife PAN)"}}, date(2026, 12, 17), etf_liquidity={"NEXT50IETF": liq})
         self.assertEqual(mf_data["passive_audit"]["switch_to_index_count"], 1)
         self.assertGreater(mf_data["passive_audit"]["passive_core_pct"], 70.0)
-        self.assertEqual(len(mf_data["passive_audit"]["etf_checks"]), 1)
+        self.assertEqual(len(mf_data["passive_audit"]["etf_checks"]), 2)
+        by_sym = {e["symbol"]: e for e in mf_data["passive_audit"]["etf_checks"]}
+        self.assertEqual(by_sym["GOLDBEES"]["broker"], "ICICI Direct")
+        self.assertEqual(by_sym["GOLDBEES"]["broker_symbol"], "GOLDEX")
+        self.assertEqual(by_sym["GOLDBEES"]["b_short"], "Self (ICICI)")
+        self.assertEqual(by_sym["NEXT50IETF"]["broker"], "Zerodha")
+        self.assertEqual(by_sym["NEXT50IETF"]["b_short"], "Spouse (Zerodha)")
 
 
 if __name__ == "__main__":

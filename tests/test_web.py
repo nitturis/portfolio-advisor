@@ -246,6 +246,11 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("TRIM / Part-Switch", page3)
         self.assertIn("https://coin.zerodha.com/funds", page3)
         self.assertIn("executeCoinAction", page3)
+        self.assertIn("data-mfbrk=", page3)
+        self.assertIn("setMfBrokerFilter(", page3)
+        self.assertIn("badge-broker-icici", page3)
+        self.assertIn("badge-broker-zerodha", page3)
+        self.assertIn("<th>Broker / Account</th>", page3)
 
         st4, page4 = self._get("/ai-audit")
         self.assertEqual(st4, 200)

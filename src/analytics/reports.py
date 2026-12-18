@@ -270,9 +270,11 @@ def plan_mf_switches(
 
         pp = classify_mf_passive_profile(str(r["name"]), plan_type="Regular", asset_class=asset_cls)
         invested_val = float(r.get("invested_value") or max(0.0, val - pnl))
+        brk_s = str(r.get("broker") or "ICICI Direct")
         entry = {
             "name": r["name"],
-            "broker": str(r.get("broker") or "ICICI Direct"),
+            "broker": brk_s,
+            "b_short": short_bucket_label(brk_s, profile),
             "asset_class": asset_cls,
             "units": qty,
             "avg_nav": avg,
@@ -356,9 +358,11 @@ def plan_mf_switches(
         val_d = float(r["current_value"])
         pnl_d = float(r["unrealized_pnl"])
         inv_d = float(r.get("invested_value") or max(0.0, val_d - pnl_d))
+        brk_d = str(r.get("broker") or "Zerodha")
         direct_list.append({
             "name": r["name"],
-            "broker": str(r.get("broker") or "Zerodha"),
+            "broker": brk_d,
+            "b_short": short_bucket_label(brk_d, profile),
             "asset_class": r["asset_class"],
             "units": float(r["qty"]),
             "avg_nav": float(r["avg_price"]),
@@ -1521,8 +1525,11 @@ def build_mutual_funds_data(
                 asset_class=str(r["asset_class"]),
                 alpha_3y=m.get("alpha_3y"),
             )
+            brk_v = str(r.get("broker") or ("Zerodha" if str(r.get("plan_type")) == "Direct" else "ICICI Direct"))
             varsity_rows.append({
                 "name": str(r["name"]),
+                "broker": brk_v,
+                "b_short": short_bucket_label(brk_v, profile),
                 "plan_type": str(r["plan_type"]),
                 "isin": str(r.get("isin") or ""),
                 "strategy_layer": pp["strategy_layer"],
@@ -1566,16 +1573,27 @@ def build_mutual_funds_data(
                 if pp["is_thematic"]:
                     thematic_val += val
 
-        etf_df = holdings[(~mf_mask) & (holdings["asset_class"].isin(["Equity ETF / Index", "Gold & Silver"]))]
+        etf_df = holdings[(~mf_mask) & (holdings["asset_class"].isin(["Equity ETF / Index", "Gold & Silver"]))].copy()
         if not etf_df.empty:
-            for sym_k, grp in etf_df.groupby("symbol"):
+            if "broker" not in etf_df.columns:
+                etf_df["broker"] = "Zerodha"
+            for (sym_k, brk_k), grp in etf_df.groupby(["symbol", "broker"]):
                 sym_u = str(sym_k).strip().upper()
+                brk_u = str(brk_k or "Zerodha").strip()
+                b_sym = str(grp["broker_symbol"].iloc[0] or sym_u).strip().upper() if "broker_symbol" in grp.columns else sym_u
+                raw_nm = str(grp["name"].iloc[0] or "").strip() if "name" in grp.columns else ""
                 val_tot = float(grp["current_value"].sum())
+                qty_tot = float(grp["qty"].sum()) if "qty" in grp.columns else 0.0
                 ltp = float(grp["current_price"].iloc[0] or 0.0)
                 liq = etf_liq_map.get(sym_u) or {}
                 etf_checks.append({
                     "symbol": sym_u,
+                    "broker": brk_u,
+                    "b_short": short_bucket_label(brk_u, profile),
+                    "broker_symbol": b_sym,
+                    "name": raw_nm,
                     "asset_class": str(grp["asset_class"].iloc[0]),
+                    "qty": round(qty_tot, 2),
                     "val": round(val_tot, 0),
                     "ltp": liq.get("ltp") or round(ltp, 2),
                     "inav": liq.get("inav"),
@@ -1743,6 +1761,8 @@ def build_mutual_funds_data(
             consolidated_mfs.append({
                 "name": name,
                 "broker": broker,
+                "b_short": short_bucket_label(broker, profile),
+                "broker_group": ("Zerodha" if "zerodha" in broker.lower() else ("ICICI Direct" if "icici" in broker.lower() else broker)),
                 "plan_type": plan_type,
                 "asset_class": asset_cls,
                 "units": units,

@@ -137,6 +137,32 @@ def _render_stock_title(
     )
 
 
+def _broker_group(broker: str) -> str:
+    low = str(broker or "").lower()
+    if "icici" in low:
+        return "ICICI Direct"
+    if "zerodha" in low:
+        return "Zerodha"
+    return str(broker or "Other")
+
+
+def _render_broker_badge(broker: str, b_short: str = "") -> str:
+    """Render color-coded ICICI Direct vs Zerodha broker + PAN owner pill."""
+    brk = str(broker or "").strip() or "Other"
+    low = brk.lower()
+    owner = str(b_short).split("(", 1)[0].strip() if b_short and "(" in str(b_short) else ""
+    if "icici" in low:
+        cls = "badge-broker-icici"
+        lbl = f"ICICI Direct · {owner} PAN" if owner else "ICICI Direct"
+    elif "zerodha" in low:
+        cls = "badge-broker-zerodha"
+        lbl = f"{brk} · {owner} PAN" if owner else brk
+    else:
+        cls = "badge-neutral"
+        lbl = b_short or brk
+    return f'<span class="badge {cls}">{_e(lbl)}</span>'
+
+
 def _badge_for_verdict(verdict: str, symbol: str = "", summary: str = "") -> str:
     u = str(verdict).upper()
     if "OUTPERFORMER" in u or "STRONG" in u or "KEEP" in u or "QUALITY DIP" in u:
@@ -524,6 +550,8 @@ tr:hover td { background: #fafcff; }
 .badge-invest { background: var(--accent-soft); color: var(--accent); border: 1px solid #bfdbfe; }
 .badge-hold { background: var(--green-soft); color: var(--green); border: 1px solid #a7f3d0; }
 .badge-neutral { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
+.badge-broker-icici { background: #fff7ed; color: #9a3412; border: 1px solid #fdba74; }
+.badge-broker-zerodha { background: #eef6ff; color: #1d4ed8; border: 1px solid #93c5fd; }
 
 .alert-list { display: flex; flex-direction: column; gap: 9px; }
 .alert-item {
@@ -3014,8 +3042,8 @@ def render_mutual_funds_page(data: dict) -> str:
     mf = data["mutual_funds"]
 
     loss_rows = "".join(
-        f'<tr>'
-        f'<td><strong>{_e(x["name"])}</strong><div class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></div></td>'
+        f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "ICICI Direct")))}">'
+        f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(x.get("broker", "ICICI Direct"), x.get("b_short", ""))}<span class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></span></div></td>'
         f'<td class="num">{x["units"]:,.3f}</td>'
         f'<td class="num">{x["cur_nav"]:.3f}</td>'
         f'<td class="num">{_inr(x["value"])}</td>'
@@ -3043,8 +3071,8 @@ def render_mutual_funds_page(data: dict) -> str:
                 f'</div>'
             )
         eq_sw_rows += (
-            f'<tr>'
-            f'<td><strong>{_e(x["name"])}</strong><div class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></div></td>'
+            f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "ICICI Direct")))}">'
+            f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(x.get("broker", "ICICI Direct"), x.get("b_short", ""))}<span class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></span></div></td>'
             f'<td class="num">{x["units"]:,.3f}</td>'
             f'<td class="num">{_inr(x["value"])}</td>'
             f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
@@ -3056,8 +3084,8 @@ def render_mutual_funds_page(data: dict) -> str:
         )
 
     debt_rows = "".join(
-        f'<tr>'
-        f'<td><strong>{_e(x["name"])}</strong><div class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></div></td>'
+        f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "ICICI Direct")))}">'
+        f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(x.get("broker", "ICICI Direct"), x.get("b_short", ""))}<span class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></span></div></td>'
         f'<td class="num">{x["units"]:,.3f}</td>'
         f'<td class="num">{_inr(x["value"])}</td>'
         f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
@@ -3067,8 +3095,8 @@ def render_mutual_funds_page(data: dict) -> str:
     ) or '<tr><td colspan="5" class="muted">None.</td></tr>'
 
     dir_rows = "".join(
-        f'<tr>'
-        f'<td><strong>{_e(x["name"])}</strong></td>'
+        f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "Zerodha")))}">'
+        f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px">{_render_broker_badge(x.get("broker", "Zerodha"), x.get("b_short", ""))}</div></td>'
         f'<td>{_e(x["asset_class"])}</td>'
         f'<td class="num">{x["units"]:,.3f}</td>'
         f'<td class="num">{_inr(x["value"])}</td>'
@@ -3108,9 +3136,10 @@ def render_mutual_funds_page(data: dict) -> str:
             td_s = f"{m['tracking_diff_pct']:+.2f}pp" if m.get("tracking_diff_pct") is not None else "-"
             te_s = f"{m['tracking_error_pct']:.2f}%" if m.get("tracking_error_pct") is not None else "-"
             td_te = f"{td_s} / {te_s}"
+        v_brk = str(m.get("broker") or ("Zerodha" if m.get("plan_type") == "Direct" else "ICICI Direct"))
         varsity_rows += (
-            f'<tr>'
-            f'<td><strong>{_e(m["name"])}</strong><div class="muted">{_e(m.get("strategy_layer", ""))}</div></td>'
+            f'<tr class="mf-sub-row" data-name="{_e(m["name"])}" data-broker="{_e(_broker_group(v_brk))}">'
+            f'<td><strong>{_e(m["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(v_brk, m.get("b_short", ""))}<span class="muted">{_e(m.get("strategy_layer", ""))}</span></div></td>'
             f'<td>{_e(m["plan_type"])}</td>'
             f'<td class="num">{_e(r3)}</td>'
             f'<td class="num">{_e(r5)}</td>'
@@ -3130,9 +3159,23 @@ def render_mutual_funds_page(data: dict) -> str:
         prem_str = f"{etf['premium_pct']:+.2f}%" if etf.get("premium_pct") is not None else "-"
         spr_str = f"{etf['spread_pct']:.3f}%" if etf.get("spread_pct") is not None else "-"
         badge_cls = "badge-trim" if "WIDE" in etf["status"] else "badge-hold"
+        ebrk = str(etf.get("broker") or "Zerodha")
+        ebrk_grp = _broker_group(ebrk)
+        eb_short = str(etf.get("b_short") or "")
+        bsym = str(etf.get("broker_symbol") or etf["symbol"]).strip().upper()
+        full_nm = str(etf.get("name") or "").strip()
+        qty_v = float(etf.get("qty") or 0.0)
+        name_note = f'<div class="muted">{_e(full_nm)}</div>' if full_nm and full_nm.upper() != etf["symbol"] else ""
+        bsym_pill = (
+            f' <span class="code-pill">{("ICICI" if ebrk_grp == "ICICI Direct" else "Kite")}: {_e(bsym)}</span>'
+            if bsym and bsym != etf["symbol"] else ""
+        )
+        qty_note = f'<div class="muted">{qty_v:g} units</div>' if qty_v > 0 else ""
+        search_etf = f'{etf["symbol"]} {full_nm} {bsym} {ebrk}'.strip()
         etf_rows_list.append(
-            f'<tr>'
-            f'<td><strong>{_e(etf["symbol"])}</strong><div class="muted">{_e(etf["asset_class"])}</div></td>'
+            f'<tr class="etf-audit-row" data-name="{_e(search_etf)}" data-broker="{_e(ebrk_grp)}">'
+            f'<td><div><strong>{_e(etf["symbol"])}</strong>{bsym_pill}</div>{name_note}<div class="muted">{_e(etf["asset_class"])}</div></td>'
+            f'<td>{_render_broker_badge(ebrk, eb_short)}{qty_note}</td>'
             f'<td class="num">{_inr(etf["val"])}</td>'
             f'<td class="num">Rs. {etf["ltp"]:,.2f}</td>'
             f'<td class="num">{_e(inav_str)}</td>'
@@ -3142,7 +3185,7 @@ def render_mutual_funds_page(data: dict) -> str:
             f' <a class="btn-xs btn-copy" href="https://www.nseindia.com/get-quotes/equity?symbol={_e(etf["symbol"])}" target="_blank" rel="noopener">NSE iNAV ↗</a></td>'
             f'</tr>'
         )
-    etf_rows_html = "".join(etf_rows_list) or '<tr><td colspan="7" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
+    etf_rows_html = "".join(etf_rows_list) or '<tr><td colspan="8" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
 
     fd_cmp = mf.get("fd_vs_mf") or {}
     fd_cmp_rows_list = []
@@ -3180,6 +3223,11 @@ def render_mutual_funds_page(data: dict) -> str:
 
     cons_mfs = mf.get("consolidated_mfs") or []
     mf_cnts = mf.get("mf_action_counts") or {"BUY": 0, "SELL": 0, "TRIM": 0, "HOLD": 0}
+    icici_mf_cnt = sum(1 for c in cons_mfs if _broker_group(c.get("broker", "")) == "ICICI Direct")
+    zerodha_mf_cnt = sum(1 for c in cons_mfs if _broker_group(c.get("broker", "")) == "Zerodha")
+    etf_list_all = pa.get("etf_checks") or []
+    icici_etf_cnt = sum(1 for e in etf_list_all if _broker_group(e.get("broker", "")) == "ICICI Direct")
+    zerodha_etf_cnt = sum(1 for e in etf_list_all if _broker_group(e.get("broker", "")) == "Zerodha")
     cons_rows_list = []
     for c in cons_mfs:
         fk = c["final_kind"]
@@ -3192,6 +3240,11 @@ def render_mutual_funds_page(data: dict) -> str:
             else (f"Sharpe {vm['sharpe']:.2f}" if vm.get("sharpe") is not None else "Pending MF Refresh")
         )
         trail_line = f"Trail ~{_inr(c['annual_trail_fee'])}/yr" if c["annual_trail_fee"] > 0 else "Zero trail"
+        c_brk = str(c.get("broker") or ("Zerodha" if c.get("plan_type") == "Direct" else "ICICI Direct"))
+        c_brk_grp = _broker_group(c_brk)
+        plan_pill = (
+            f'<span class="badge {"badge-hold" if c["plan_type"] == "Direct" else "badge-trim"}">{_e(c["plan_type"])}</span>'
+        )
         if c["plan_type"] == "Regular" and c["switch_units"] > 0:
             exec_btn = (
                 f'<div class="action-btns">'
@@ -3219,8 +3272,8 @@ def render_mutual_funds_page(data: dict) -> str:
 
         final_lbl = f"{c['final_call']} ({c['quant_score']}/100)"
         cons_rows_list.append(
-            f'<tr class="mf-row" data-name="{_e(c["name"])}" data-kind="{_e(fk)}">'
-            f'<td><strong>{_e(c["name"])}</strong><div class="muted">{_e(c["plan_type"])} · {_e(c["broker"])} · {_e(c["strategy_layer"])}</div></td>'
+            f'<tr class="mf-row" data-name="{_e(c["name"])}" data-kind="{_e(fk)}" data-broker="{_e(c_brk_grp)}">'
+            f'<td><strong>{_e(c["name"])}</strong><div style="margin-top:4px;display:flex;gap:5px;flex-wrap:wrap;align-items:center">{_render_broker_badge(c_brk, c.get("b_short", ""))}{plan_pill}<span class="muted">{_e(c["strategy_layer"])}</span></div></td>'
             f'<td class="num"><strong>{_inr(c["value"])}</strong><div class="muted">Inv: {_inr(c["invested"])} ({c["units"]:,.1f}u)</div><div class="muted">Buy {c["avg_nav"]:.2f} / Cur {c["cur_nav"]:.2f}</div><div class="{pnl_cls}">{_inr(c["pnl"], True)} ({c["pnl_pct"]:+.1f}%)</div></td>'
             f'<td><div><strong>{_e(c["tax_study_call"])}</strong></div><div class="muted">{_e(trail_line)}</div></td>'
             f'<td>{_badge_for_verdict(c["varsity_call"])}<div class="muted" style="margin-top:4px">{_e(v_metrics_line)}</div></td>'
@@ -3279,8 +3332,11 @@ def render_mutual_funds_page(data: dict) -> str:
         <button type="button" class="filter-pill" data-mfact="TRIM" onclick="setMfFilter('TRIM', this)">TRIM / Part-Switch ({mf_cnts.get('TRIM', 0)})</button>
         <button type="button" class="filter-pill" data-mfact="HOLD" onclick="setMfFilter('HOLD', this)">HOLD ({mf_cnts.get('HOLD', 0)})</button>
       </div>
-      <div>
-        <input id="mf-search" class="input-sm" type="search" placeholder="Search scheme..." oninput="applyMfFilters()">
+      <div class="pill-group">
+        <button type="button" class="filter-pill active" data-mfbrk="ALL" onclick="setMfBrokerFilter('ALL', this)">All Brokers ({len(cons_mfs)} MF · {len(etf_list_all)} ETF)</button>
+        <button type="button" class="filter-pill" data-mfbrk="ICICI Direct" onclick="setMfBrokerFilter('ICICI Direct', this)">ICICI Direct ({icici_mf_cnt} MF · {icici_etf_cnt} ETF)</button>
+        <button type="button" class="filter-pill" data-mfbrk="Zerodha" onclick="setMfBrokerFilter('Zerodha', this)">Zerodha ({zerodha_mf_cnt} MF · {zerodha_etf_cnt} ETF)</button>
+        <input id="mf-search" class="input-sm" type="search" placeholder="Search scheme / ETF..." oninput="applyMfFilters()">
       </div>
     </div>
 
@@ -3377,7 +3433,7 @@ def render_mutual_funds_page(data: dict) -> str:
       </section>
       <div class="table-wrap" style="margin-bottom:12px">
         <table>
-          <thead><tr><th>Demat ETF</th><th class="num">Value</th><th class="num">LTP</th><th class="num">NSE iNAV</th><th class="num">Prem / Disc</th><th class="num">Bid-Ask Spread</th><th>Execution Guidance</th></tr></thead>
+          <thead><tr><th>Demat ETF</th><th>Broker / Account</th><th class="num">Value</th><th class="num">LTP</th><th class="num">NSE iNAV</th><th class="num">Prem / Disc</th><th class="num">Bid-Ask Spread</th><th>Execution Guidance</th></tr></thead>
           <tbody>{etf_rows_html}</tbody>
         </table>
       </div>
@@ -3416,22 +3472,40 @@ def render_mutual_funds_page(data: dict) -> str:
     """
     extra_js = r"""
     window.__mfFilter = 'ALL';
+    window.__mfBrokerFilter = 'ALL';
 
     function setMfFilter(kind, btn) {
       window.__mfFilter = kind;
-      document.querySelectorAll('.toolbar .filter-pill').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.toolbar .filter-pill[data-mfact]').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      applyMfFilters();
+    }
+
+    function setMfBrokerFilter(brk, btn) {
+      window.__mfBrokerFilter = brk;
+      document.querySelectorAll('.toolbar .filter-pill[data-mfbrk]').forEach(b => b.classList.remove('active'));
       if (btn) btn.classList.add('active');
       applyMfFilters();
     }
 
     function applyMfFilters() {
       const q = (document.getElementById('mf-search')?.value || '').trim().toUpperCase();
+      const brkF = window.__mfBrokerFilter || 'ALL';
       document.querySelectorAll('tr.mf-row').forEach(row => {
         const nm = (row.dataset.name || '').toUpperCase();
         const k = row.dataset.kind || '';
+        const brk = row.dataset.broker || '';
         const matchK = window.__mfFilter === 'ALL' || k === window.__mfFilter;
+        const matchB = brkF === 'ALL' || brk === brkF;
         const matchQ = !q || nm.includes(q);
-        row.style.display = (matchK && matchQ) ? '' : 'none';
+        row.style.display = (matchK && matchB && matchQ) ? '' : 'none';
+      });
+      document.querySelectorAll('tr.etf-audit-row, tr.mf-sub-row').forEach(row => {
+        const nm = (row.dataset.name || '').toUpperCase();
+        const brk = row.dataset.broker || '';
+        const matchB = brkF === 'ALL' || brk === brkF;
+        const matchQ = !q || nm.includes(q);
+        row.style.display = (matchB && matchQ) ? '' : 'none';
       });
     }
 
