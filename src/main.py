@@ -83,9 +83,10 @@ def main():
 
     profile = load_json(args.profile)
     other_assets = load_json(args.assets)
+    symbol_map = load_json(args.symbol_map)
 
     frames = [
-        load_icici_equity(args.inbox),
+        load_icici_equity(args.inbox, symbol_map=symbol_map),
         load_icici_mf(args.inbox),
         load_zerodha_holdings(args.inbox, profile=profile),
     ]
@@ -94,7 +95,6 @@ def main():
     fds = load_fixed_deposits(args.inbox)
     other_investments = load_other_investments(args.inbox)
 
-    symbol_map = load_json(args.symbol_map)
     eq_overrides = {
         str(k).upper(): str(v).upper() for k, v in symbol_map.get("equity_overrides", {}).items()
     }

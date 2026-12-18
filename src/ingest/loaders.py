@@ -1,7 +1,144 @@
-import os
 import glob
+import io
 import json
+import os
+import re
+
 import pandas as pd
+import requests
+
+DEFAULT_ISIN_CACHE_PATH = "data/cache/isin_nse_map.json"
+NSE_EQUITY_LIST_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"
+NSE_ETF_LIST_URL = "https://nsearchives.nseindia.com/content/equities/eq_etfseclist.csv"
+
+INBOX_FILE_REGEXES: dict[str, re.Pattern[str]] = {
+    "icici_eqt_summary": re.compile(
+        r"^(?:\d+_)?portfolio_?eqt_?summary(?:[._-][a-z0-9_-]+)?\.csv$", re.I
+    ),
+    "icici_eqportfolio": re.compile(
+        r"^(?:\d+_)?eqportfolio(?:[._-][a-z0-9_-]+)?\.csv$", re.I
+    ),
+    "icici_eqt_all": re.compile(
+        r"^(?:\d+_)?portfolio_?eqt_?all(?:[._-][a-z0-9_-]+)?\.xlsx?$", re.I
+    ),
+    "icici_mf": re.compile(
+        r"^(?:\d+_)?mf_?portfolio_?data(?:[._-][a-z0-9_-]+)?\.xlsx?$", re.I
+    ),
+    "zerodha_holdings": re.compile(
+        r"^holdings-[a-z0-9_-]+\.xlsx$", re.I
+    ),
+    "fixed_deposits": re.compile(r"^fixed_deposits\.csv$", re.I),
+    "other_investments": re.compile(
+        r"^other_investments?(?:[._-][a-z0-9_-]+)?\.csv$", re.I
+    ),
+}
+
+
+def find_inbox_files(
+    inbox_dir: str,
+    pattern: re.Pattern[str],
+    subdirs: tuple[str, ...] = ("",),
+) -> list[str]:
+    """Find files in `inbox_dir` (and optional subdirs) matching regex `pattern`, oldest-to-newest."""
+    matched: list[str] = []
+    if not inbox_dir:
+        return matched
+    for sub in subdirs:
+        folder = os.path.join(inbox_dir, sub) if sub else inbox_dir
+        if not os.path.isdir(folder):
+            continue
+        for name in os.listdir(folder):
+            fpath = os.path.join(folder, name)
+            if os.path.isfile(fpath) and pattern.match(name):
+                matched.append(fpath)
+    matched.sort(key=lambda p: (round(os.path.getmtime(p), 3), os.path.basename(p).lower()))
+    return matched
+
+
+def refresh_isin_nse_map(
+    cache_path: str = DEFAULT_ISIN_CACHE_PATH,
+    timeout: int = 12,
+) -> dict[str, str]:
+    """Fetch NSE official equity & ETF ISIN master CSVs and persist `ISIN -> NSE SYMBOL` cache."""
+    mapping: dict[str, str] = {}
+    if cache_path and os.path.exists(cache_path):
+        loaded = load_json(cache_path)
+        if isinstance(loaded, dict):
+            mapping.update({str(k).upper(): str(v).upper() for k, v in loaded.items() if k and v})
+
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": "Mozilla/5.0"})
+    for url, isin_col, sym_col in (
+        (NSE_EQUITY_LIST_URL, "ISIN NUMBER", "SYMBOL"),
+        (NSE_ETF_LIST_URL, "ISINNumber", "Symbol"),
+    ):
+        try:
+            resp = sess.get(url, timeout=timeout)
+            if resp.status_code != 200 or not resp.text:
+                continue
+            df = pd.read_csv(io.StringIO(resp.text))
+            df.columns = [str(c).strip() for c in df.columns]
+            if isin_col not in df.columns or sym_col not in df.columns:
+                continue
+            for _, row in df.iterrows():
+                isin_v = str(row[isin_col] or "").strip().upper()
+                sym_v = str(row[sym_col] or "").strip().upper()
+                if isin_v.startswith("IN") and sym_v and sym_v != "NAN":
+                    mapping[isin_v] = sym_v
+        except Exception:
+            continue
+
+    if mapping and cache_path:
+        os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump(mapping, f, indent=2, sort_keys=True)
+    return mapping
+
+
+def load_isin_nse_map(
+    inbox_dir: str = "",
+    symbol_map: dict | None = None,
+    cache_path: str = DEFAULT_ISIN_CACHE_PATH,
+) -> dict[str, str]:
+    """Build offline ISIN -> NSE symbol lookup from cache, fundamentals cache, Zerodha, and overrides."""
+    mapping: dict[str, str] = {}
+    if cache_path and os.path.exists(cache_path):
+        cached = load_json(cache_path)
+        if isinstance(cached, dict):
+            mapping.update({str(k).strip().upper(): str(v).strip().upper() for k, v in cached.items() if k and v})
+
+    fund_sibling = os.path.join(os.path.dirname(cache_path) or ".", "stock_fundamentals.json")
+    if os.path.exists(fund_sibling):
+        f_cache = load_json(fund_sibling)
+        syms_block = f_cache.get("symbols") if isinstance(f_cache, dict) and "symbols" in f_cache else f_cache
+        if isinstance(syms_block, dict):
+            for sym_k, fd in syms_block.items():
+                if isinstance(fd, dict):
+                    isin_v = str(fd.get("isin") or "").strip().upper()
+                    if isin_v.startswith("IN"):
+                        mapping.setdefault(isin_v, str(sym_k).strip().upper())
+
+    if inbox_dir:
+        for fpath in find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["zerodha_holdings"]):
+            try:
+                xls = pd.ExcelFile(fpath)
+                if "Equity" in xls.sheet_names:
+                    eq = pd.read_excel(xls, sheet_name="Equity", skiprows=22).dropna(subset=["Symbol"])
+                    for _, row in eq.iterrows():
+                        isin_v = str(row.get("ISIN") or "").strip().upper()
+                        sym_v = str(row.get("Symbol") or "").strip().upper()
+                        if isin_v.startswith("IN") and sym_v:
+                            mapping.setdefault(isin_v, sym_v)
+            except Exception:
+                continue
+
+    if isinstance(symbol_map, dict):
+        for k, v in (symbol_map.get("isin_to_nse") or {}).items():
+            isin_v = str(k).strip().upper()
+            sym_v = str(v).strip().upper()
+            if isin_v and sym_v:
+                mapping[isin_v] = sym_v
+    return mapping
 
 
 def load_json(path: str) -> dict:
@@ -26,8 +163,8 @@ def classify_etf_or_stock(symbol: str, asset_type: str = "Stock") -> str:
 
 
 def load_icici_equity_summary(inbox_dir: str) -> pd.DataFrame:
-    """Load ICICI Direct `*PortFolioEqtSummary*.csv` containing short Stock Symbol, Company Name & ISIN."""
-    files = sorted(glob.glob(os.path.join(inbox_dir, "*PortFolioEqtSummary*.csv")))
+    """Load newest ICICI Direct `*PortFolioEqtSummary*.csv` matching regex (short code, Name & ISIN)."""
+    files = find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["icici_eqt_summary"])
     if not files:
         return pd.DataFrame()
     df = pd.read_csv(files[-1])
@@ -48,19 +185,93 @@ def load_icici_equity_summary(inbox_dir: str) -> pd.DataFrame:
     }).reset_index(drop=True)
 
 
-def load_icici_equity(inbox_dir: str) -> pd.DataFrame:
-    files = sorted(glob.glob(os.path.join(inbox_dir, "*Eqportfolio*.csv")))
+def _legacy_eqportfolio_symbol_hints(eq_df: pd.DataFrame, sum_df: pd.DataFrame) -> dict[str, str]:
+    """Extract only `icici_code -> NSE symbol` hints from legacy Eqportfolio CSV without using its stale values."""
+    hints: dict[str, str] = {}
+    if eq_df.empty or sum_df.empty:
+        return hints
+    eq_syms = eq_df["Symbol"].astype(str).str.strip().str.upper().tolist()
+    if len(eq_df) == len(sum_df):
+        for idx, sym in enumerate(eq_syms):
+            icici_c = str(sum_df["icici_code"].iloc[idx]).strip().upper()
+            if icici_c and sym:
+                hints[icici_c] = sym
+        return hints
+
+    used: set[int] = set()
+    for _, sr in sum_df.iterrows():
+        icici_c = str(sr["icici_code"]).strip().upper()
+        if not icici_c:
+            continue
+        if icici_c in eq_syms:
+            hints[icici_c] = icici_c
+            continue
+        s_qty = float(sr.get("qty") or 0.0)
+        s_avg = float(sr.get("avg_price") or 0.0)
+        cands = [
+            i for i in range(len(eq_syms))
+            if i not in used and s_qty > 0 and abs(float(pd.to_numeric(eq_df["Qty"].iloc[i], errors="coerce") or 0) - s_qty) < 1e-3
+        ]
+        if cands:
+            best_i = min(
+                cands,
+                key=lambda i: abs(float(pd.to_numeric(eq_df["Avg.Price"].iloc[i], errors="coerce") or 0) - s_avg),
+            )
+            used.add(best_i)
+            hints[icici_c] = eq_syms[best_i]
+    return hints
+
+
+def load_icici_equity(
+    inbox_dir: str,
+    symbol_map: dict | None = None,
+    isin_cache_path: str = DEFAULT_ISIN_CACHE_PATH,
+) -> pd.DataFrame:
+    """Load ICICI equity holdings with `*PortFolioEqtSummary*.csv` as primary (resolved via ISIN -> NSE)."""
     sum_df = load_icici_equity_summary(inbox_dir)
-    if not files:
-        if sum_df.empty:
-            return pd.DataFrame()
+    eq_files = find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["icici_eqportfolio"])
+
+    if not sum_df.empty:
+        isin_map = load_isin_nse_map(
+            inbox_dir=inbox_dir,
+            symbol_map=symbol_map,
+            cache_path=isin_cache_path,
+        )
+        icici_overrides = {
+            str(k).strip().upper(): str(v).strip().upper()
+            for k, v in ((symbol_map or {}).get("icici_to_nse") or {}).items()
+            if k and v
+        }
+        eq_hints: dict[str, str] = {}
+        if eq_files:
+            try:
+                eq_df = pd.read_csv(eq_files[-1])
+                eq_df.columns = eq_df.columns.str.strip()
+                if "Symbol" in eq_df.columns:
+                    eq_hints = _legacy_eqportfolio_symbol_hints(eq_df, sum_df)
+            except Exception:
+                eq_hints = {}
+
+        resolved_syms: list[str] = []
+        for _, row in sum_df.iterrows():
+            icici_code = str(row["icici_code"]).strip().upper()
+            isin_v = str(row["isin"]).strip().upper()
+            nse_sym = (
+                isin_map.get(isin_v)
+                or icici_overrides.get(icici_code)
+                or eq_hints.get(icici_code)
+                or icici_code
+            )
+            resolved_syms.append(nse_sym)
+
+        sym_series = pd.Series(resolved_syms, index=sum_df.index)
         return pd.DataFrame({
             "broker": "ICICI Direct",
-            "symbol": sum_df["icici_code"],
+            "symbol": sym_series,
             "broker_symbol": sum_df["icici_code"],
-            "name": sum_df["company_name"].where(sum_df["company_name"] != "", sum_df["icici_code"]),
+            "name": sum_df["company_name"].where(sum_df["company_name"] != "", sym_series),
             "isin": sum_df["isin"].replace("", None),
-            "asset_class": sum_df["icici_code"].apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),
+            "asset_class": sym_series.apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),
             "plan_type": "N/A",
             "qty": sum_df["qty"],
             "avg_price": sum_df["avg_price"],
@@ -71,54 +282,19 @@ def load_icici_equity(inbox_dir: str) -> pd.DataFrame:
             "xirr_pct": None,
         })
 
-    df = pd.read_csv(files[-1])
+    if not eq_files:
+        return pd.DataFrame()
+
+    df = pd.read_csv(eq_files[-1])
     df.columns = df.columns.str.strip()
     syms = df["Symbol"].astype(str).str.strip().str.upper()
 
-    broker_syms: list[str] = list(syms)
-    full_names: list[str] = list(syms)
-    isins: list[str | None] = [None] * len(syms)
-
-    if not sum_df.empty:
-        used_idx: set[int] = set()
-        if len(df) == len(sum_df):
-            # ICICI exports both Eqportfolio and PortFolioEqtSummary sorted identically by Company Name
-            for idx in range(len(syms)):
-                sr = sum_df.iloc[idx]
-                broker_syms[idx] = str(sr["icici_code"]).strip().upper() or syms.iloc[idx]
-                full_names[idx] = str(sr["company_name"]).strip() or syms.iloc[idx]
-                isin_v = str(sr["isin"]).strip().upper()
-                isins[idx] = isin_v if isin_v else None
-                used_idx.add(idx)
-        else:
-            code_to_idx = {str(r["icici_code"]).upper(): i for i, r in sum_df.iterrows()}
-            for idx, sym in enumerate(syms):
-                match_i = code_to_idx.get(sym)
-                if match_i is None:
-                    q_row = float(pd.to_numeric(df["Qty"].iloc[idx], errors="coerce") or 0)
-                    cands = [
-                        i for i, r in sum_df.iterrows()
-                        if i not in used_idx and q_row > 0 and abs(float(r["qty"]) - q_row) < 1e-3
-                    ]
-                    if len(cands) == 1:
-                        match_i = cands[0]
-                    elif len(cands) > 1:
-                        a_row = float(pd.to_numeric(df["Avg.Price"].iloc[idx], errors="coerce") or 0)
-                        match_i = min(cands, key=lambda i: abs(float(sum_df.iloc[i]["avg_price"]) - a_row))
-                if match_i is not None:
-                    used_idx.add(match_i)
-                    sr = sum_df.iloc[match_i]
-                    broker_syms[idx] = str(sr["icici_code"]).strip().upper() or sym
-                    full_names[idx] = str(sr["company_name"]).strip() or sym
-                    isin_v = str(sr["isin"]).strip().upper()
-                    isins[idx] = isin_v if isin_v else None
-
-    out = pd.DataFrame({
+    return pd.DataFrame({
         "broker": "ICICI Direct",
         "symbol": syms,
-        "broker_symbol": broker_syms,
-        "name": full_names,
-        "isin": isins,
+        "broker_symbol": syms,
+        "name": syms,
+        "isin": None,
         "asset_class": syms.apply(lambda s: classify_etf_or_stock(s, "Direct Equity")),
         "plan_type": "N/A",
         "qty": pd.to_numeric(df["Qty"], errors="coerce").fillna(0),
@@ -129,11 +305,10 @@ def load_icici_equity(inbox_dir: str) -> pd.DataFrame:
         "unrealized_pnl": pd.to_numeric(df["Unrealized Profit / Loss"], errors="coerce").fillna(0),
         "xirr_pct": None,
     })
-    return out
 
 
 def load_icici_mf(inbox_dir: str) -> pd.DataFrame:
-    files = sorted(glob.glob(os.path.join(inbox_dir, "*MFPortfolioData*.xls*")))
+    files = find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["icici_mf"])
     if not files:
         return pd.DataFrame()
     df = pd.read_excel(files[-1], sheet_name="excelTable")
@@ -185,7 +360,7 @@ def _resolve_zerodha_broker_label(
 
 
 def load_zerodha_holdings(inbox_dir: str, profile: dict | None = None) -> pd.DataFrame:
-    files = sorted(glob.glob(os.path.join(inbox_dir, "holdings-*.xlsx")))
+    files = find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["zerodha_holdings"])
     if not files:
         return pd.DataFrame()
     frames = []
@@ -253,10 +428,10 @@ def load_zerodha_holdings(inbox_dir: str, profile: dict | None = None) -> pd.Dat
 
 
 def load_fixed_deposits(inbox_dir: str) -> pd.DataFrame:
-    path = os.path.join(inbox_dir, "fixed_deposits.csv")
-    if not os.path.exists(path):
+    files = find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["fixed_deposits"])
+    if not files:
         return pd.DataFrame()
-    df = pd.read_csv(path)
+    df = pd.read_csv(files[-1])
     df.columns = [str(c).strip() for c in df.columns]
     df["principal"] = pd.to_numeric(df["principal"], errors="coerce").fillna(0)
     df["interest_rate"] = pd.to_numeric(df["interest_rate"], errors="coerce").fillna(0)
@@ -270,7 +445,7 @@ def load_fixed_deposits(inbox_dir: str) -> pd.DataFrame:
 
 def load_other_investments(inbox_dir: str) -> pd.DataFrame:
     """Load non-broker investments CSV (EPF, PPF, NPS, SSY, Bonds, SGB, Land) for Self/Spouse/Kids."""
-    files = sorted(glob.glob(os.path.join(inbox_dir, "*other_investment*.csv")))
+    files = find_inbox_files(inbox_dir, INBOX_FILE_REGEXES["other_investments"])
     if not files:
         return pd.DataFrame()
     df = pd.read_csv(files[-1])
@@ -295,14 +470,11 @@ def load_other_investments(inbox_dir: str) -> pd.DataFrame:
 
 def load_icici_equity_transactions(inbox_dir: str) -> pd.DataFrame:
     """Load ICICI Direct equity buy/sell transaction ledger from inbox or inbox/transcations."""
-    candidates: list[str] = []
-    for pattern in [
-        os.path.join(inbox_dir, "transcations", "*PortFolioEqtAll*.xls*"),
-        os.path.join(inbox_dir, "transactions", "*PortFolioEqtAll*.xls*"),
-        os.path.join(inbox_dir, "*PortFolioEqtAll*.xls*"),
-    ]:
-        candidates.extend(glob.glob(pattern))
-    files = sorted(set(candidates))
+    files = find_inbox_files(
+        inbox_dir,
+        INBOX_FILE_REGEXES["icici_eqt_all"],
+        subdirs=("transcations", "transactions", ""),
+    )
     if not files:
         return pd.DataFrame()
 

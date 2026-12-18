@@ -49,6 +49,7 @@ from src.ingest.sector_filings import (
     save_sector_kpis_cache,
 )
 from src.ingest.loaders import (
+    INBOX_FILE_REGEXES,
     load_fixed_deposits,
     load_icici_equity,
     load_icici_equity_transactions,
@@ -56,6 +57,7 @@ from src.ingest.loaders import (
     load_json,
     load_other_investments,
     load_zerodha_holdings,
+    refresh_isin_nse_map,
 )
 from src.ingest.market_data import (
     is_mutual_fund_row,
@@ -87,6 +89,7 @@ class AdvisorConfig:
     sector_kpis_cache_path: str = "data/cache/sector_kpis.json"
     history_db_path: str = "data/cache/portfolio_history.db"
     watchlist_path: str = "config/watchlist.json"
+    isin_cache_path: str = "data/cache/isin_nse_map.json"
     llm_config_path: str = "config/llm_providers.json"
     llm_secrets_dir: str = "llm_secrets"
     reports_dir: str = "reports"
@@ -96,20 +99,20 @@ _REFRESH_LOCK = threading.Lock()
 
 
 def classify_inbox_filename(name: str) -> str:
-    lower = name.lower()
-    if "portfolioeqtsummary" in lower and lower.endswith(".csv"):
+    base = os.path.basename(str(name or ""))
+    if INBOX_FILE_REGEXES["icici_eqt_summary"].match(base):
         return "ICICI Direct Equity Summary (Names & ISIN)"
-    if "portfolioeqtall" in lower and (lower.endswith(".xls") or lower.endswith(".xlsx")):
+    if INBOX_FILE_REGEXES["icici_eqt_all"].match(base):
         return "ICICI Equity Transaction Ledger"
-    if "eqportfolio" in lower and lower.endswith(".csv"):
+    if INBOX_FILE_REGEXES["icici_eqportfolio"].match(base):
         return "ICICI Direct Equity CSV"
-    if "mfportfoliodata" in lower and (lower.endswith(".xls") or lower.endswith(".xlsx")):
+    if INBOX_FILE_REGEXES["icici_mf"].match(base):
         return "ICICI Direct MF Excel"
-    if lower.startswith("holdings-") and lower.endswith(".xlsx"):
+    if INBOX_FILE_REGEXES["zerodha_holdings"].match(base):
         return "Zerodha Holdings XLSX"
-    if lower == "fixed_deposits.csv":
+    if INBOX_FILE_REGEXES["fixed_deposits"].match(base):
         return "Fixed Deposits CSV"
-    if "other_investment" in lower and lower.endswith(".csv"):
+    if INBOX_FILE_REGEXES["other_investments"].match(base):
         return "Other Investments CSV (EPF/PPF/NPS/SSY/Gold/Land)"
     return "Other Inbox File"
 
@@ -177,7 +180,7 @@ def save_inbox_upload(inbox_dir: str, filename: str, content: bytes) -> str:
         raise ValueError(f"File '{safe_base}' is empty.")
 
     target_dir = inbox_dir
-    if "portfolioeqtall" in safe_base.lower():
+    if INBOX_FILE_REGEXES["icici_eqt_all"].match(safe_base):
         target_dir = os.path.join(inbox_dir, "transcations")
     os.makedirs(target_dir, exist_ok=True)
     target_path = os.path.join(target_dir, safe_base)
@@ -218,8 +221,15 @@ def load_portfolio_dashboard(
         str(k).upper(): str(v).upper() for k, v in symbol_map.get("equity_overrides", {}).items()
     }
 
+    if refresh_live:
+        refresh_isin_nse_map(cache_path=cfg.isin_cache_path)
+
     frames = [
-        load_icici_equity(cfg.inbox_dir),
+        load_icici_equity(
+            cfg.inbox_dir,
+            symbol_map=symbol_map,
+            isin_cache_path=cfg.isin_cache_path,
+        ),
         load_icici_mf(cfg.inbox_dir),
         load_zerodha_holdings(cfg.inbox_dir, profile=profile),
     ]

@@ -132,6 +132,7 @@ class WebDashboardTests(unittest.TestCase):
             verifications_cache_path=os.path.join(self.tmp.name, "verif.json"),
             decision_history_path=os.path.join(self.tmp.name, "decisions.json"),
             watchlist_path=os.path.join(self.tmp.name, "watchlist.json"),
+            isin_cache_path=os.path.join(self.tmp.name, "isin_nse_map.json"),
             sector_kpis_cache_path=os.path.join(self.tmp.name, "sector_kpis.json"),
             history_db_path=os.path.join(self.tmp.name, "history.db"),
             llm_config_path=os.path.join(self.tmp.name, "llm_providers.json"),

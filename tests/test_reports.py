@@ -389,6 +389,46 @@ class SplitReportsTests(unittest.TestCase):
         self.assertIn("**Quant: TRIM 50% / VERIFY", md)
         self.assertIn("vs AI HOLD", md)
 
+    def test_icici_summary_is_authoritative_and_regex_matches_cleanly(self):
+        import json
+        from src.ingest.loaders import INBOX_FILE_REGEXES, load_icici_equity
+
+        self.assertIsNotNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("8500921200_PortFolioEqtSummary.csv"))
+        self.assertIsNotNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("portfolio_eqt_summary_2026-12-18.csv"))
+        self.assertIsNone(INBOX_FILE_REGEXES["icici_eqt_summary"].match("random_summary.csv"))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            isin_cache = os.path.join(tmpdir, "isin_nse_map.json")
+            with open(isin_cache, "w", encoding="utf-8") as f:
+                json.dump({"INE731H01025": "ACE"}, f)
+
+            # Older stale Eqportfolio has qty=48; newer PortFolioEqtSummary has qty=50
+            with open(os.path.join(tmpdir, "1000000001_Eqportfolio.csv"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Symbol,Qty,Avg.Price,LTP,Invested Value,Market Value,Unrealized Profit / Loss\n"
+                    "ACE,48,1164.83,1328.50,55911.84,63768,7856.16\n"
+                )
+            with open(os.path.join(tmpdir, "1000000001_PortFolioEqtSummary.csv"), "w", encoding="utf-8") as f:
+                f.write(
+                    "Stock Symbol,Company Name,ISIN Code,Qty,Average Cost Price,Current Market Price,Value At Cost,Value At Market Price,Unrealized Profit/Loss\n"
+                    "ACTCON,ACTION CONSTRUCTION EQUIPMENTS,INE731H01025,50,1171.50,1342.60,58575.00,67130.00,8555.00\n"
+                )
+            eq_df = load_icici_equity(tmpdir, isin_cache_path=isin_cache)
+            self.assertEqual(len(eq_df), 1)
+            row = eq_df.iloc[0]
+            self.assertEqual(row["symbol"], "ACE")
+            self.assertEqual(row["broker_symbol"], "ACTCON")
+            self.assertEqual(row["name"], "ACTION CONSTRUCTION EQUIPMENTS")
+            self.assertEqual(row["isin"], "INE731H01025")
+            self.assertEqual(float(row["qty"]), 50.0)
+            self.assertEqual(float(row["current_value"]), 67130.0)
+
+            # Deleting legacy Eqportfolio leaves single-file PortFolioEqtSummary resolving via ISIN identically
+            os.remove(os.path.join(tmpdir, "1000000001_Eqportfolio.csv"))
+            eq_df_single = load_icici_equity(tmpdir, isin_cache_path=isin_cache)
+            self.assertEqual(eq_df_single.iloc[0]["symbol"], "ACE")
+            self.assertEqual(float(eq_df_single.iloc[0]["qty"]), 50.0)
+
 
 if __name__ == "__main__":
     unittest.main()
