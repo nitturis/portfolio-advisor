@@ -499,6 +499,10 @@ class WebDashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("HDFCBANK", html2)
         self.assertIn("Strong deposit franchise", html2)
+        self.assertIn('id="opp-ips-map"', html2)
+        self.assertIn("explainOppIps(", html2)
+        self.assertIn("What these scores mean", html2)
+        self.assertIn("How 3-Axis IPS Scoring Works", html2)
 
         # Remove the symbol via POST /api/watchlist
         rm_req = urllib.request.Request(

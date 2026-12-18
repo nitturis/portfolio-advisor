@@ -4436,6 +4436,7 @@ def render_opportunities_page(data: dict) -> str:
     wl_llm_opts = _render_llm_selector_options(data.get("llm"))
 
     rows_html: list[str] = []
+    opp_ips_map: dict[str, dict] = {}
     for r in items:
         sym = r["symbol"]
         qe = r.get("quant_eval") or {}
@@ -4459,17 +4460,47 @@ def render_opportunities_page(data: dict) -> str:
             f"<div>{_inr(r['held_val'])} ({r['held_qty']} sh)</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
             if r["held_qty"] > 0 else f"<div>Not held</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
         )
-        pillars_html = "".join(f'<span class="sig-pill" style="cursor:default">{_e(pl)}</span>' for pl in (qe.get("pillars") or []))
+        pillars = qe.get("pillars") or []
+        pillars_html = "".join(
+            f'<button type="button" class="sig-pill" title="Click to explain: {_e(pl)}" onclick="explainOppIps({json.dumps(sym)}, {json.dumps(str(pl))})">{_e(pl)} ⓘ</button>'
+            for pl in pillars
+        )
         q_axis_lbl = "Liquidity Score" if r.get("is_etf") else "Quality"
+        q_cls = "sig-pill-good" if (qual is not None and qual >= 65) else ("sig-pill-warn" if (qual is not None and qual < 45) else "")
+        t_cls = "sig-pill-good" if "IMPROVING" in str(traj).upper() or "PASSIVE" in str(traj).upper() else ("sig-pill-warn" if "STRUCTURAL" in str(traj).upper() or "INSUFFICIENT" in str(traj).upper() else "")
+        v_cls = "sig-pill-good" if any(k in str(val_lbl).upper() for k in ("FAIR", "ATTRACTIVE")) else ("sig-pill-warn" if any(k in str(val_lbl).upper() for k in ("RICH", "PEAK", "NEGEPS")) else "")
+        cov_cls = "sig-pill-warn" if (cov is not None and cov < 55) else ""
+        sym_js = json.dumps(sym)
         axes_html = (
             f'<div class="sig-pills" style="margin-bottom:4px">'
-            f'<span class="sig-pill sig-pill-good" style="cursor:default"><strong>{q_axis_lbl}:</strong> {_e(qual if qual is not None else "N/A")}/100</span>'
-            f'<span class="sig-pill" style="cursor:default"><strong>Trajectory:</strong> {_e(traj)}</span>'
-            f'<span class="sig-pill" style="cursor:default"><strong>Valuation:</strong> {_e(val_lbl)}</span>'
-            f'<span class="sig-pill" style="cursor:default">Cov {_e(cov)}%</span>'
+            f'<button type="button" class="sig-pill {q_cls}" title="Explain Axis 1 ({q_axis_lbl})" onclick="explainOppIps({sym_js}, \'QUALITY\')"><strong>{q_axis_lbl}:</strong> {_e(qual if qual is not None else "N/A")}/100 ⓘ</button>'
+            f'<button type="button" class="sig-pill {t_cls}" title="Explain Axis 2 (Trajectory)" onclick="explainOppIps({sym_js}, \'TRAJECTORY\')"><strong>Trajectory:</strong> {_e(traj)} ⓘ</button>'
+            f'<button type="button" class="sig-pill {v_cls}" title="Explain Axis 3 (Valuation)" onclick="explainOppIps({sym_js}, \'VALUATION\')"><strong>Valuation:</strong> {_e(val_lbl)} ⓘ</button>'
+            f'<button type="button" class="sig-pill {cov_cls}" title="Explain Data Coverage Gate" onclick="explainOppIps({sym_js}, \'COVERAGE\')">Cov {_e(cov)}% ⓘ</button>'
             f'</div>'
             f'<div class="sig-pills">{pillars_html}</div>'
+            f'<div style="margin-top:4px"><button type="button" class="study-jump" onclick="explainOppIps({sym_js}, \'ALL\')">What these scores mean ⓘ</button></div>'
         )
+        opp_ips_map[sym] = {
+            "symbol": sym,
+            "company_name": str(r.get("company_name") or sym),
+            "is_etf": bool(r.get("is_etf")),
+            "opp_call": str(r.get("opp_call") or ""),
+            "opp_kind": str(okind or ""),
+            "score": score,
+            "quality_score": qual,
+            "trajectory": str(traj),
+            "valuation_label": str(val_lbl),
+            "coverage_pct": cov,
+            "pillars": [str(pl) for pl in pillars],
+            "consistency": str(qe.get("consistency") or ""),
+            "cmp": cmp_px,
+            "target_price": tgt_px,
+            "mos_pct": mos,
+            "held_val": float(r.get("held_val") or 0.0),
+            "cap_room": float(r.get("cap_room") or 0.0),
+            "sig_summary": str(r.get("sig_summary") or ""),
+        }
         ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
         repl_qty = max(1, int(min(25000.0, float(r.get("cap_room") or 25000.0)) // cmp_px)) if (okind == "WATCH" and score >= 68 and cmp_px > 0) else 0
         buy_btn = (
@@ -4489,12 +4520,13 @@ def render_opportunities_page(data: dict) -> str:
             isin=r.get("isin", ""),
             subtitle=r["thesis"] or "-",
         )
+        opp_call_lbl = f"{r['opp_call']} ({score}/100)"
         rows_html.append(
             f'<tr class="opp-row" data-symbol="{_e(sym)}" data-kind="{_e(okind)}">'
             f'<td>{opp_sym_html}</td>'
             f'<td>{px_cell}</td>'
             f'<td>{held_cell}</td>'
-            f'<td>{_badge_for_action(badge_kind, f"{r["opp_call"]} ({score}/100)")}</td>'
+            f'<td><button type="button" style="background:none;border:none;padding:0;cursor:pointer" title="Click to explain { _e(opp_call_lbl) }" onclick="explainOppIps({sym_js}, \'ALL\')">{_badge_for_action(badge_kind, opp_call_lbl)}</button></td>'
             f'<td>{axes_html}{ai_chip}</td>'
             f'<td>{buy_btn}<div class="action-btns" style="margin-top:6px">'
             f'<button type="button" class="btn-xs btn-coin" onclick="verifyWatchlistSym(\'{_e(sym)}\', this)">{"AI Re-check" if v_obj else "Run AI Audit"}</button>'
@@ -4572,6 +4604,7 @@ def render_opportunities_page(data: dict) -> str:
     body = f"""
     <div class="page-header">
       <div>
+        <script id="opp-ips-map" type="application/json">{_json_script_safe(opp_ips_map)}</script>
         <h1 class="page-title">6. Watchlist &amp; Investment Opportunities</h1>
         <p class="page-sub">Screen candidate stocks using the 3-axis IPS engine, concentration cap (&le; 8% net worth), and margin of safety vs. target buy price.</p>
       </div>
@@ -4607,11 +4640,17 @@ def render_opportunities_page(data: dict) -> str:
       </form>
     </section>
 
-    <section class="card">
-      <div class="card-header"><h2 class="card-title">Scored Opportunities</h2></div>
+    <section id="scored-opportunities" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Scored Opportunities</h2>
+          <p class="card-sub">Click any score pill, pillar badge, or <strong>What these scores mean ⓘ</strong> below to open a detailed popup explaining Quality, Trajectory, Valuation, and Coverage weights.</p>
+        </div>
+        <button type="button" class="btn btn-outline" onclick="explainOppIps('__LEGEND__', 'LEGEND')">How 3-Axis IPS Scoring Works ⓘ</button>
+      </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Symbol &amp; Thesis</th><th>Price &amp; Target</th><th>Held &amp; 8% Cap</th><th>Opportunity Call</th><th>3-Axis IPS Breakdown</th><th>Actions</th></tr></thead>
+          <thead><tr><th>Symbol &amp; Thesis</th><th>Price &amp; Target</th><th>Held &amp; 8% Cap</th><th>Opportunity Call</th><th><button type="button" class="th-jump" onclick="explainOppIps('__LEGEND__', 'LEGEND')">3-Axis IPS Breakdown ⓘ</button></th><th>Actions</th></tr></thead>
           <tbody>{''.join(rows_html) or '<tr><td colspan="6" class="muted">Watchlist is empty. Add a symbol above.</td></tr>'}</tbody>
         </table>
       </div>
@@ -4619,6 +4658,161 @@ def render_opportunities_page(data: dict) -> str:
     """
 
     extra_js = r"""
+    function _describeOppPillar(tok) {
+      const t = String(tok || '').trim();
+      const u = t.toUpperCase();
+      if (u.startsWith('ROCE ')) {
+        return {
+          title: t + ' · Axis 1: Capital Efficiency (0–25 pts)',
+          meaning: 'Return on Capital Employed (Screener). Scoring: >=15% earns full 25/25 (Coffee Can moat), 12–14.9% earns 16/25, 8–11.9% earns 8/25, <8% earns 0/25.',
+        };
+      }
+      if (u.startsWith('ROE ')) {
+        return {
+          title: t + ' · Axis 1: Bank/NBFC Capital Efficiency (0–25 pts)',
+          meaning: 'Banks & NBFCs are exempt from ROCE/D/E and scored on Return on Equity: >=13% earns 25/25, 10–12.9% earns 16/25, <10% earns 0–8/25.',
+        };
+      }
+      if (u.includes('PROFIT') || u.includes('NEGEPS') || u.includes('POSITIVE EPS')) {
+        return {
+          title: t + ' · Axis 1: Earnings & Profitability (0–25 pts)',
+          meaning: 'TTM or 5Y profit growth >=12–15% earns full 25/25; positive EPS with slower growth earns 15/25; negative TTM profit / NegEPS earns 0/25.',
+        };
+      }
+      if (u.includes('SALES') || u.includes('FCF') || u.includes('FIN SECTOR')) {
+        return {
+          title: t + ' · Axis 1: Revenue Growth & Cash Flow (0–20 pts)',
+          meaning: 'Sales CAGR >=12% earns 10/10 (5–11.9% earns 6/10, <5% earns 0/10). Positive FCF earns 10/10 (negative FCF but <2 negative CFO years in 5Y earns 4/10; persistent cash burn earns 0/10).',
+        };
+      }
+      if (u.includes('INST') || u.includes('200DMA')) {
+        return {
+          title: t + ' · Axis 2: Institutional Flows & 200-DMA Trend (0–15 pts)',
+          meaning: 'Smart money (FII+DII QoQ >= +0.2pp earns 8/8; flat earns 4/8; heavy outflow <= -0.5pp earns 0/8) + Trend vs 200-DMA (>=0% earns 7/7; within -10% earns 3/7; deeper downtrend earns 0/7).',
+        };
+      }
+      if (u.includes('P/E') || u.includes('P/B') || u.includes('INAV')) {
+        return {
+          title: t + ' · Axis 3: Valuation Gate (0–15 pts)',
+          meaning: 'Non-financials: P/E <= 1.25x Sector P/E earns 15/15; moderate P/E earns 10/15; Peak P/E >65 near 52W high scores 2/15 (trim risk). Banks/NBFCs: P/B <=1.8x (15), <=3.0x (11), <=4.5x (6), >4.5x (2). ETFs: iNAV premium <=0.75% earns +20pts; >2% penalized -30pts.',
+        };
+      }
+      if (u.startsWith('TURNOVER') || u.startsWith('PREM') || u.startsWith('1Y ')) {
+        return {
+          title: t + ' · ETF Liquidity & Execution Metric',
+          meaning: 'Checks NSE daily turnover (>=Rs. 10Cr/day +25pts, >=2Cr +15pts for tight fills) and price premium/discount vs live iNAV (always use Limit orders near iNAV).',
+        };
+      }
+      if (u.startsWith('GNPA') || u.startsWith('NNPA') || u.startsWith('NIM') || u.startsWith('CASA') || u.startsWith('ORDER BOOK') || u.startsWith('RISK/KPI')) {
+        return {
+          title: t + ' · Sector KPI / AI Risk Adjustment',
+          meaning: 'Live banking/order-book KPI or AI deterioration penalty applied on top of the base 100-pt financial score (e.g. GNPA <=2% adds +4; GNPA >5% subtracts -6).',
+        };
+      }
+      return {
+        title: t,
+        meaning: 'Pillar contributing to the composite 0–100 IPS score (total earned / available weight × 100).',
+      };
+    }
+
+    function explainOppIps(symbol, focusAxis) {
+      const modal = document.getElementById('sig-modal');
+      const titleEl = document.getElementById('sig-modal-title');
+      const bodyEl = document.getElementById('sig-modal-body');
+      if (!modal || !titleEl || !bodyEl) return;
+
+      let map = {};
+      try {
+        map = JSON.parse(document.getElementById('opp-ips-map')?.textContent || '{}');
+      } catch (e) { map = {}; }
+
+      if (symbol === '__LEGEND__' || !map[symbol]) {
+        titleEl.textContent = '3-Axis IPS Scoring Guide (0–100 Scale)';
+        bodyEl.innerHTML =
+          `<div class="sig-explain-box focused"><strong>Composite Score = (Earned Points / Available Weight) &times; 100 &plusmn; Risk/KPI Adj</strong>` +
+          `<div style="font-size:12.5px;color:#334155;margin-top:5px"><strong>Decision Thresholds:</strong> <strong>&ge; 68</strong> = BUY / ACCUMULATE ready (if within Target Price, 8% Net-Worth Cap, and 15–20 Stock Cap) · <strong>50–67</strong> = WATCH / Wait for dip · <strong>&lt; 50</strong> = AVOID · <strong>&lt; 55% Coverage</strong> = VERIFY missing data first.</div></div>` +
+          `<div class="sig-explain-box"><strong>Axis 1 — Quality (70 pts for Stocks / Liquidity Score for ETFs)</strong><div style="font-size:12.5px;color:#334155;margin-top:4px">Measures business durability: Capital Efficiency ROCE/ROE (25 pts) + Earnings Growth (25 pts) + 5Y Sales &amp; Free Cash Flow (20 pts). Strong compounders score &ge; 65/100 here.</div></div>` +
+          `<div class="sig-explain-box"><strong>Axis 2 — Trajectory (15 pts + Qualitative Direction)</strong><div style="font-size:12.5px;color:#334155;margin-top:4px"><strong>IMPROVING / STABLE</strong> (trend &amp; earnings intact) vs <strong>CYCLICAL WEAKNESS</strong> (below 200-DMA but Quality &ge; 55) vs <strong>STRUCTURAL DETERIORATION</strong> (negative EPS/sales contraction) vs <strong>INSUFFICIENT DATA</strong> (&lt;55% coverage).</div></div>` +
+          `<div class="sig-explain-box"><strong>Axis 3 — Valuation &amp; Margin of Safety (15 pts)</strong><div style="font-size:12.5px;color:#334155;margin-top:4px">Checks Sector P/E (Fair &le; 1.25x sector = 15/15; Peak P/E &gt; 65 = 2/15) or P/B for Banks/NBFCs (&le; 1.8x = 15/15), plus your Target Buy Price &amp; MOS %.</div></div>` +
+          `<div class="sig-explain-box"><strong>Data Coverage Gate (Cov %)</strong><div style="font-size:12.5px;color:#334155;margin-top:4px">Shows % of the 100 weight points populated from Screener + NSE + Yahoo. Below <strong>55%</strong> blocks blind BUY/SELL calls until metrics are refreshed or verified.</div></div>`;
+        modal.classList.add('open');
+        return;
+      }
+
+      const d = map[symbol];
+      const fU = String(focusAxis || 'ALL').toUpperCase();
+      titleEl.textContent = `${d.symbol} (${d.company_name}) · 3-Axis IPS Breakdown`;
+
+      const scoreTxt = d.score !== null && d.score !== undefined ? `${d.score}/100` : 'N/A';
+      const qualTxt = d.quality_score !== null && d.quality_score !== undefined ? `${d.quality_score}/100` : 'N/A';
+      const mosNote = d.target_price > 0
+        ? `Target Rs. ${Number(d.target_price).toLocaleString('en-IN')} (${d.mos_pct !== null && d.mos_pct !== undefined ? (d.mos_pct >= 0 ? '+' : '') + d.mos_pct + '% margin of safety' : 'MOS N/A'})`
+        : 'No custom target set (using CMP + valuation gate)';
+
+      const axisCards = [
+        {
+          key: 'SUMMARY',
+          title: `Composite Score: ${scoreTxt} → ${d.opp_call}`,
+          badge: d.opp_kind || 'SCORE',
+          focused: fU === 'ALL',
+          text: (d.is_etf
+            ? 'ETFs start at 50 pts and add up to +25 for NSE daily turnover (>=Rs. 10Cr/day) and +20 for tight iNAV spread (<=0.75%); >2% premium subtracts 30 pts.'
+            : 'Scores >= 68 qualify as BUY/ACCUMULATE (subject to Target Price, 8% cap, and 15–20 stock cap). Scores 50–67 wait on Watchlist; < 50 mark AVOID.')
+            + (d.consistency ? ' Summary: ' + d.consistency : ''),
+        },
+        {
+          key: 'QUALITY',
+          title: d.is_etf ? `Axis 1 · Liquidity & Spread Score: ${qualTxt}` : `Axis 1 · Business Quality: ${qualTxt} (70% Weight)`,
+          badge: qualTxt,
+          focused: fU === 'QUALITY',
+          text: d.is_etf
+            ? 'Evaluates NSE turnover depth and iNAV tracking tightness so you do not lose money to wide bid-ask spreads.'
+            : 'Normalized score across ROCE/ROE (25 pts), Profit Growth/EPS (25 pts), and Sales + Free Cash Flow (20 pts). Quality >= 65/100 protects against selling great businesses in temporary dips.',
+        },
+        {
+          key: 'TRAJECTORY',
+          title: `Axis 2 · Trajectory: ${d.trajectory} (15% Weight)`,
+          badge: d.trajectory,
+          focused: fU === 'TRAJECTORY',
+          text: 'Combines FII+DII QoQ accumulation (0–8 pts), 200-DMA price trend (0–7 pts), and earnings direction. IMPROVING/STABLE supports accumulation; CYCLICAL WEAKNESS means wait near 200-DMA; STRUCTURAL DETERIORATION signals an earnings trap.',
+        },
+        {
+          key: 'VALUATION',
+          title: `Axis 3 · Valuation: ${d.valuation_label} (15% Weight)`,
+          badge: d.valuation_label,
+          focused: fU === 'VALUATION',
+          text: `Checks Peer P/E vs Sector (<=1.25x earns full 15/15; Peak P/E >65 cuts to 2/15) or P/B for Financials. Your entry check: ${mosNote}.`,
+        },
+        {
+          key: 'COVERAGE',
+          title: `Data Coverage Gate: ${d.coverage_pct}%`,
+          badge: d.coverage_pct >= 55 ? 'PASS (>=55%)' : 'LOW (<55%)',
+          focused: fU === 'COVERAGE',
+          text: 'Percentage of the 100-point IPS model backed by live Screener/NSE/Yahoo fields. Below 55% prevents false automated BUY/SELL calls — click Refresh Watchlist Metrics or Run AI Audit to fill gaps.',
+        },
+      ];
+
+      const pillarBoxes = (d.pillars || []).map(pl => {
+        const info = _describeOppPillar(pl);
+        const isFoc = String(focusAxis || '') === String(pl);
+        return `<div class="sig-explain-box ${isFoc ? 'focused' : ''}">` +
+          `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><strong>${_escHtml(info.title)}</strong><span class="badge ${isFoc ? 'badge-invest' : 'badge-neutral'}">Pillar Detail</span></div>` +
+          `<div style="font-size:12.5px;color:#334155;margin-top:4px">${_escHtml(info.meaning)}</div>` +
+          `</div>`;
+      }).join('');
+
+      bodyEl.innerHTML =
+        axisCards.map(c =>
+          `<div class="sig-explain-box ${c.focused ? 'focused' : ''}">` +
+          `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><strong>${_escHtml(c.title)}</strong><span class="badge ${c.focused ? 'badge-invest' : 'badge-neutral'}">${_escHtml(c.badge)}</span></div>` +
+          `<div style="font-size:12.5px;color:#334155;margin-top:4px">${_escHtml(c.text)}</div>` +
+          `</div>`
+        ).join('') +
+        (pillarBoxes ? `<div class="muted" style="margin-top:4px;font-weight:700">Exact Point-by-Point Pillars for ${_escHtml(d.symbol)}</div>` + pillarBoxes : '');
+
+      modal.classList.add('open');
+    }
+
     async function addWatchlistSym(ev) {
       ev.preventDefault();
       const symbol = (document.getElementById('wl-sym')?.value || '').trim().toUpperCase();
