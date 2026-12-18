@@ -2230,25 +2230,6 @@ def render_stocks_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="card">
-      <div class="card-header"><h2 class="card-title">IPS Compliance Guardrails</h2></div>
-      <div class="alert-list">{''.join(guardrails_html)}</div>
-    </section>
-
-    <details id="sector-concentration" class="card" open>
-      <summary style="cursor:pointer;font-weight:700">Sector Concentration &amp; Basket Exposure (Rule C · {len(sec_summary)} Direct Equity Sectors) — Click any sector row to filter tables</summary>
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
-        <span class="muted">Guideline 5 separates <strong>fresh SIP flow</strong> (<code>SIP: CONTINUE / PAUSE / STOP</code>) from <strong>existing shares</strong> (<code>HOLD / TRIM / SELL</code>).</span>
-        <button type="button" class="btn-xs btn-copy" onclick="setSectorFilter('ALL')">Show All Sectors</button>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Sector / Industry &amp; Stocks</th><th class="num">Stocks</th><th class="num">Invested</th><th class="num">Current Value</th><th class="num">Profit (P&amp;L)</th><th class="num">% of Equities</th><th>Sector Status &amp; SIPs</th></tr></thead>
-          <tbody>{sec_rows_html}</tbody>
-        </table>
-      </div>
-    </details>
-
     <div class="toolbar">
       <div class="pill-group">
         <button type="button" class="filter-pill active" data-act="ALL" onclick="setActionFilter('ALL', this)">All Rows</button>
@@ -2263,7 +2244,7 @@ def render_stocks_page(data: dict) -> str:
         <button type="button" class="filter-pill pan-pill active" onclick="setPanFilter('ALL', this)">All PANs</button>
         <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Self', this)">Self PAN</button>
         <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Spouse', this)">Spouse PAN</button>
-        <select id="sector-filter" class="input-sm" onchange="setSectorFilter(this.value)">{sec_filter_opts}</select>
+        <select id="sector-filter" class="input-sm" style="max-width:210px" onchange="setSectorFilter(this.value)">{sec_filter_opts}</select>
         <select id="sip-filter" class="input-sm" onchange="setSipFilter(this.value)">
           <option value="ALL">All SIP Calls</option>
           <option value="CONTINUE">SIP: CONTINUE</option>
@@ -2273,6 +2254,25 @@ def render_stocks_page(data: dict) -> str:
         <input id="sym-search" class="input-sm" type="search" placeholder="Search symbol, company, sector, ISIN..." oninput="applyStockFilters()">
       </div>
     </div>
+
+    <section class="card">
+      <div class="card-header"><h2 class="card-title">IPS Compliance Guardrails</h2></div>
+      <div class="alert-list">{''.join(guardrails_html)}</div>
+    </section>
+
+    <details id="sector-concentration" class="card">
+      <summary style="cursor:pointer;font-weight:700">Sector Concentration &amp; Basket Exposure (Rule C · {len(sec_summary)} Direct Equity Sectors) — Expand &amp; click any sector to filter ▾</summary>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
+        <span class="muted">Guideline 5 separates <strong>fresh SIP flow</strong> (<code>SIP: CONTINUE / PAUSE / STOP</code>) from <strong>existing shares</strong> (<code>HOLD / TRIM / SELL</code>).</span>
+        <button type="button" class="btn-xs btn-copy" onclick="setSectorFilter('ALL')">Show All Sectors</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Sector / Industry &amp; Stocks</th><th class="num">Stocks</th><th class="num">Invested</th><th class="num">Current Value</th><th class="num">Profit (P&amp;L)</th><th class="num">% of Equities</th><th>Sector Status &amp; SIPs</th></tr></thead>
+          <tbody>{sec_rows_html}</tbody>
+        </table>
+      </div>
+    </details>
 
     <section class="card">
       <div class="card-header">
