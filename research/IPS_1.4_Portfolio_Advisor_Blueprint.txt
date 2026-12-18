@@ -1,0 +1,517 @@
+IPS 1.4 — PORTFOLIO ADVISOR Architecture, Decision Methodology and
+Implementation Blueprint Version: 1.4 Date: 17 December 2026
+
+============================================================ 1. PURPOSE
+AND INVESTMENT PHILOSOPHY
+============================================================
+
+Primary objective: Protect capital and maximize long-term wealth.
+
+Decision philosophy: Fundamental-first, AI-assisted.
+
+IPS 1.4 should evaluate the underlying business, its financial strength,
+competitive position, governance, valuation and role in the overall
+portfolio. It must not convert a single quantitative score or an AI
+opinion directly into an automatic buy or sell instruction.
+
+Core principles: 1. Capital protection comes before return optimization.
+2. Business quality and investment attractiveness are separate
+questions. 3. Valuation matters: a good business can still be a poor
+investment at an excessive price. 4. Data quality is a prerequisite for
+a reliable decision. 5. AI researches, interprets, challenges and
+summarizes evidence. 6. Deterministic code calculates metrics, scores,
+portfolio exposures and tax. 7. Conflicting evidence or AI/quant
+disagreement triggers investigation. 8. No broker order is placed
+without explicit human approval. 9. Every recommendation must be
+traceable to its data, evidence and model version.
+
+============================================================ 2. REVIEW
+OF THE EXISTING IPS 1.3.D DASHBOARD
+============================================================
+
+The reviewed saved dashboard snapshot showed: - 24 stocks in the
+audit. - 8 SELL, 8 TRIM / VERIFY and 8 HOLD classifications. - 20
+AI-versus-quant conflicts. - 24 records marked fresh and 0 stale/pending
+in the displayed summary.
+
+Important design risks observed in the saved HTML: - Quantitative scores
+could override an AI HOLD & Monitor conclusion and produce a SELL
+classification. - Missing financial data appeared capable of
+contributing to a low score and SELL result. Missing data must not be
+treated as evidence of a weak business. - Sector-specific metrics are
+needed. For example, ROCE thresholds should not be applied
+indiscriminately to banks and NBFCs. - Some classifications appeared
+inconsistent with the cited financial trends or relied on old reporting
+periods. - The saved HTML snapshot did not show functioning event
+handlers for dashboard controls. This is an observation about the saved
+snapshot only, not proof that the live application or backend is
+non-functional. - Broker execution must have an explicit review and
+confirmation process.
+
+Overall assessment from the review: The product concept is promising,
+but the decision process needs stronger data controls, sector-aware
+analysis, valuation discipline, evidence traceability and human approval
+before it is suitable for real trading.
+
+============================================================ 3. IPS 1.4
+TARGET ARCHITECTURE
+============================================================
+
+Use seven logical layers.
+
+LAYER 1 — DATA INGESTION Collect data from authorized and reliable
+sources: - NSE/BSE announcements and filings. - Company annual reports
+and quarterly results. - Verified financial statement datasets. -
+Historical and current market prices. - Corporate actions and
+shareholding disclosures. - Broker holdings, transactions and available
+tax-lot information.
+
+LAYER 2 — DATA QUALITY AND NORMALIZATION Responsibilities: - Normalize
+company identifiers, periods, units and currencies. - Validate
+reporting-period mapping. - Track publication date separately from
+financial period. - Detect stale, missing, duplicated or contradictory
+values. - Reconcile important values against original filings. - Account
+for splits, bonuses, mergers and other corporate actions. - Record
+source, retrieval time and data confidence.
+
+A missing or unreliable value must be represented as missing or
+uncertain. It must never silently become zero or a negative
+business-quality signal.
+
+LAYER 3 — FUNDAMENTAL INTELLIGENCE Evaluate: - Business quality and
+durability. - Financial performance and earnings consistency. - Cash
+flow and balance-sheet strength. - Industry structure and competitive
+position. - Management quality and corporate governance. - Business
+trajectory: improving, stable or deteriorating.
+
+LAYER 4 — AI RESEARCH AND VERIFICATION AI agents: - Read and summarize
+source documents. - Explain changes in business performance. - Identify
+supporting and contradictory evidence. - Distinguish cyclical weakness
+from structural deterioration. - Challenge the initial thesis. - Produce
+a structured, cited research conclusion.
+
+AI must not invent financial data, silently change deterministic scores,
+or bypass data-quality and execution controls.
+
+LAYER 5 — PORTFOLIO AND CAPITAL ALLOCATION Evaluate each stock in the
+context of the whole portfolio: - Position size and concentration. -
+Sector and industry exposure. - Portfolio valuation and quality. -
+Correlation and drawdown risk. - Cash and liquidity. - Tax consequences
+of a proposed transaction. - Alternative uses of capital.
+
+LAYER 6 — DECISION AND MONITORING DASHBOARD Present: - Portfolio
+health. - Holding-level intelligence. - Investment opportunities. -
+Research findings and evidence. - Risk and exit reviews. - Tax-aware
+capital allocation. - Decision history.
+
+LAYER 7 — AUDIT AND FEEDBACK Retain: - Exact data snapshot used for each
+decision. - Evidence and source references. - Score and model
+versions. - AI prompts and structured outputs where appropriate. - Human
+approval and execution status. - Subsequent investment outcomes.
+
+============================================================ 4.
+FUNDAMENTAL SCORECARD — 100 POINTS
+============================================================
+
+The following is a proposed initial framework. Weights and thresholds
+must be tested and calibrated; they are not validated investment rules.
+
+A. BUSINESS QUALITY — 25 POINTS - Return on capital / return on equity:
+7 - Competitive advantage and moat: 5 - Management quality: 5 - Earnings
+consistency: 4 - Business resilience: 4
+
+B. FINANCIAL PERFORMANCE — 20 POINTS - Revenue growth: 5 -
+Operating-margin trend: 5 - Net-profit growth: 5 - Earnings consistency:
+5
+
+C. CASH FLOW AND BALANCE SHEET — 15 POINTS - Operating cash flow
+compared with PAT: 5 - Free cash flow: 4 - Debt and interest coverage:
+4 - Working-capital health: 2
+
+D. VALUATION — 15 POINTS - Historical valuation: 4 - Sector-relative
+valuation: 4 - Earnings growth relative to valuation: 4 - Margin of
+safety: 3
+
+E. INDUSTRY AND COMPETITIVE POSITION — 10 POINTS
+
+F. GOVERNANCE AND MANAGEMENT — 15 POINTS - Promoter integrity and
+pledging: 4 - Related-party transactions: 3 - Auditor and management
+changes: 3 - Regulatory and legal risks: 3 - Capital allocation and
+disclosure quality: 2
+
+Important scoring controls: - Publish the calculation and evidence
+behind every sub-score. - Keep unavailable metrics as unavailable; do
+not score them as zero. - Show score coverage, for example 82 of 100
+points supported by data. - Do not compare raw scores across sectors
+without sector normalization. - Version every scorecard and retain
+historical scores.
+
+============================================================ 5.
+SECTOR-SPECIFIC MODELS
+============================================================
+
+A single generic scorecard is not sufficient for all sectors.
+
+BANKS - Return on assets (ROA). - Return on equity (ROE). - Net interest
+margin (NIM). - Gross and net non-performing assets (GNPA / NNPA). -
+CASA ratio. - Credit cost and provisioning.
+
+NBFCs - ROA and ROE. - Assets under management (AUM) growth. - Asset
+quality and collection performance. - Cost of funds. - Capital adequacy
+and liquidity.
+
+MANUFACTURING - ROCE. - Capacity utilization. - Operating margins. -
+Free cash flow. - Working capital and order visibility where relevant.
+
+INFRASTRUCTURE - Order book quality. - Order execution and project
+delays. - Receivables and working capital. - Debt and cash-flow
+conversion. - Counterparty and project concentration.
+
+IT SERVICES - Revenue growth. - Operating margins. - Deal pipeline and
+order bookings. - Client concentration. - Attrition and utilization.
+
+CONSUMER - Market share. - Volume growth. - Pricing power. -
+Distribution reach. - Brand strength and cash generation.
+
+POWER - Plant load factor (PLF). - Debt and interest burden. - Tariff
+and regulatory exposure. - Fuel availability and costs. - Cash-flow
+quality.
+
+The sector model must be selected and validated before scoring. If the
+sector classification is uncertain, the system should request review
+rather than apply an arbitrary model.
+
+============================================================ 6. BUSINESS
+TRAJECTORY ENGINE
+============================================================
+
+Keep business trajectory separate from the static fundamental score.
+
+Allowed trajectory classifications: - IMPROVING - STABLE - CYCLICAL
+WEAKNESS - DETERIORATING - STRUCTURAL DETERIORATION - INSUFFICIENT
+EVIDENCE
+
+The trajectory engine should examine multiple reporting periods and
+explain what is changing.
+
+CYCLICAL WEAKNESS may include: - Temporary margin compression. - Healthy
+or recovering demand. - Manageable debt. - A credible recovery path. -
+No clear evidence that the competitive position is permanently impaired.
+
+STRUCTURAL DETERIORATION may include: - Persistent market-share loss. -
+Repeated weak cash conversion. - Unsustainable leverage. - Declining
+competitive advantage. - Repeated execution failures. - Serious
+governance concerns.
+
+Every AI trajectory conclusion must include: 1. Supporting evidence. 2.
+Contradictory or disconfirming evidence. 3. Financial periods and
+publication dates. 4. Confidence level. 5. Missing information. 6.
+Conditions that would invalidate the conclusion.
+
+============================================================ 7.
+VALUATION ENGINE
+============================================================
+
+Keep business quality separate from investment attractiveness.
+
+Use sector-appropriate valuation methods: - Banks: Price-to-book (P/B),
+justified P/B and residual-income methods. - NBFCs: P/B and ROE-based
+valuation. - Manufacturing: EV/EBITDA, P/E and discounted cash flow
+(DCF). - Consumer: P/E, PEG and DCF. - IT: EV/EBIT, P/E and DCF. -
+Infrastructure: EV/EBITDA, order-book context and DCF. - Power:
+Cash-flow, asset, debt and regulatory context.
+
+Provide bear, base and bull intrinsic-value scenarios rather than false
+precision.
+
+Margin of Safety: MOS (%) = (Intrinsic Value - Market Price) / Intrinsic
+Value x 100
+
+Display assumptions, sensitivity and valuation date. A valuation
+estimate must not be treated as a guaranteed target price.
+
+============================================================ 8. DECISION
+METHODOLOGY ============================================================
+
+The score informs the decision; it does not dictate the trade.
+
+Initial score interpretation for investigation: - 85–100: High
+quality. - 70–84: Good. - 55–69: Average / monitor. - 40–54: Weak /
+investigate. - Below 40: High risk / exit review.
+
+These bands are starting hypotheses and must be validated before
+operational use. They are not automatic buy or sell thresholds.
+
+Decision matrix:
+
+STRONG BUSINESS + IMPROVING + ATTRACTIVE VALUATION Potential HOLD / ADD
+REVIEW.
+
+STRONG BUSINESS + STABLE + FAIR VALUATION Potential HOLD.
+
+STRONG BUSINESS + STABLE + EXPENSIVE VALUATION Potential TRIM / REVIEW.
+
+STRONG BUSINESS + DETERIORATING TRAJECTORY INVESTIGATE and validate
+whether deterioration is temporary or structural.
+
+WEAK BUSINESS + IMPROVING + ATTRACTIVE VALUATION WATCH / REVIEW; require
+evidence that improvement is durable.
+
+WEAK BUSINESS + DETERIORATING TRAJECTORY EXIT REVIEW.
+
+WEAK BUSINESS + STRUCTURAL DETERIORATION EXIT CANDIDATE, subject to
+evidence and human review.
+
+UNKNOWN BUSINESS OR INSUFFICIENT DATA NO AUTOMATIC TRADE.
+
+HARD GATES Block normal automated recommendations or execution when: -
+Latest financial results are missing or not validated. - Important data
+is contradictory or stale. - Sector classification is unknown. - Market
+price is stale. - Trading is suspended or restricted. - A major
+corporate restructuring is unresolved. - Broker holdings do not
+reconcile. - Tax-lot information is missing for a tax-sensitive
+transaction.
+
+Serious, confirmed governance events may trigger an urgent human review
+even when the overall fundamental score is high.
+
+AI-versus-quant disagreement must trigger REVIEW / VERIFY. Neither side
+should automatically override the other.
+
+============================================================ 9. AI
+RESEARCH AGENT WORKFLOW
+============================================================
+
+Avoid one oversized prompt. Use specialist agents with a common evidence
+format.
+
+AGENT 1 — FINANCIAL ANALYST Reviews financial statements, growth,
+margins, cash flow, debt and reporting period consistency.
+
+AGENT 2 — BUSINESS ANALYST Reviews business model, market position,
+competition, industry structure and business trajectory.
+
+AGENT 3 — GOVERNANCE ANALYST Reviews promoter disclosures, pledging,
+auditor changes, related-party transactions, regulatory matters and
+governance risks.
+
+AGENT 4 — VALUATION ANALYST Reviews valuation methods, assumptions,
+comparable companies and margin of safety.
+
+AGENT 5 — INDEPENDENT CHALLENGER Attempts to disprove the investment
+thesis. Looks for overlooked risks, contradictory evidence and
+alternative explanations.
+
+AGENT 6 — FINAL DECISION SYNTHESIZER Combines verified evidence,
+deterministic calculations and portfolio context. It cannot bypass hard
+gates, fabricate missing data or authorize a trade.
+
+Required structure for each research finding: - Claim. - Evidence. -
+Source URL or filing reference. - Financial reporting period. -
+Publication date. - Confidence. - Contradictory evidence. - Missing
+information. - What would invalidate the conclusion.
+
+AI consensus is not proof. Important claims must be traceable to source
+documents or reliable datasets.
+
+============================================================ 10.
+PORTFOLIO AND CAPITAL ALLOCATION
+============================================================
+
+Evaluate holdings as one portfolio, not as isolated stock
+recommendations.
+
+Portfolio-level checks: - Single-stock concentration. - Sector and
+industry concentration. - Business-quality distribution. - Portfolio
+valuation. - Correlation and common risk factors. - Drawdown and
+volatility. - Cash and liquidity. - Tax exposure and transaction costs.
+
+For each proposed capital-allocation action, compare: - Retaining the
+existing holding. - Adding to an existing high-quality business. -
+Investing in a new opportunity. - Reducing concentration or risk. -
+Holding cash or equivalent liquidity.
+
+Tax-aware execution: - Maintain separate beneficial-owner and tax
+records where applicable. - Track acquisition dates, quantities, cost
+basis and tax lots. - Estimate short-term and long-term gains or
+losses. - Consider applicable loss set-off, brokerage and charges. -
+Verify tax rules as of the transaction date. - Do not assume tax
+treatment; flag uncertain cases for review.
+
+============================================================ 11. DATA
+AND APPLICATION ARCHITECTURE
+============================================================
+
+Suggested technology approach: - Python data connectors. - Authorized
+market and financial data sources. - PostgreSQL for normalized
+application data. - Object storage for original reports and filings. -
+Python services for deterministic calculations. - Agent orchestration
+for AI research. - Ollama/local model for local inference, with optional
+independent verification using a stronger model. - Background scheduler
+or queue for recurring analysis. - FastAPI for application services. -
+Existing dashboard retained initially and upgraded incrementally.
+
+Suggested core data entities: - companies - financial_periods -
+financial_metrics - market_snapshots - corporate_events -
+research_evidence - fundamental_scores - business_trajectory -
+valuations - portfolio_positions - tax_lots - investment_decisions -
+decision_approvals
+
+Every investment decision must retain the exact input-data snapshot,
+scoring model version, evidence references and approval history.
+
+============================================================ 12.
+DASHBOARD NAVIGATION
+============================================================
+
+1.  PORTFOLIO HEALTH Overall quality, sector exposure, concentration,
+    valuation, risk and cash.
+
+2.  HOLDINGS INTELLIGENCE Stock-level fundamentals, trajectory,
+    valuation, thesis and review status.
+
+3.  INVESTMENT OPPORTUNITIES Watchlist and potential opportunities with
+    evidence and valuation context.
+
+4.  AI FUNDAMENTAL RESEARCH Agent findings, source documents,
+    contradictory evidence and confidence.
+
+5.  RISK AND EXIT AUDIT Deterioration alerts, governance risks, data
+    conflicts and exit reviews.
+
+6.  TAX AND CAPITAL ALLOCATION Tax lots, estimated tax impact,
+    transaction costs and allocation scenarios.
+
+7.  DECISION HISTORY Previous recommendations, human approvals, executed
+    actions and outcomes.
+
+Individual stock page should show: - Current holding, quantity and cost
+basis. - Fundamental score and score trend. - Data coverage and
+freshness. - Business trajectory. - Sector-relative performance. -
+Intrinsic-value range and margin of safety. - Governance alerts. -
+Supporting and contradictory AI research. - Reasons to hold, investigate
+or exit. - Next review date. - Human approval and execution status.
+
+============================================================ 13.
+MONITORING, ALERTS AND FEEDBACK
+============================================================
+
+Monitoring cadence: - Daily: price, valuation and major market-data
+checks. - Event-driven: company announcements, regulatory events and
+corporate actions. - Quarterly: results, financial metrics and business
+trajectory. - Annual: deeper business-quality, governance and
+competitive-position review.
+
+Potential alerts: - Material ROCE / ROE deterioration. - Operating cash
+flow diverging from reported profit. - Promoter pledging or material
+shareholding changes. - Auditor resignation or qualification. -
+Significant related-party transactions. - Market-share or order-book
+deterioration. - Rising debt or falling interest coverage. - Valuation
+moving materially beyond the modeled range.
+
+Measure system performance: - Return after recommendation. - Maximum
+adverse and favourable price movement. - Benchmark-relative
+performance. - False SELL and false HOLD rates. - Performance after tax
+and transaction costs. - Results across different market regimes.
+
+Backtesting must address survivorship bias, look-ahead bias, corporate
+actions, realistic transaction costs and historical data availability.
+
+============================================================ 14.
+IMPLEMENTATION ROADMAP
+============================================================
+
+A practical initial delivery plan is 8–12 weeks, subject to data access
+and team capacity.
+
+PHASE 1 — DATA INTEGRITY AND SCORING FOUNDATION - Audit current data
+sources and field mappings. - Implement reporting-period validation. -
+Add missing-data and freshness hard gates. - Add sector-specific
+scorecard selection. - Version scoring rules and snapshots. - Ensure
+missing data never becomes an automatic SELL signal.
+
+PHASE 2 — FUNDAMENTAL AND TRAJECTORY INTELLIGENCE - Implement
+multi-period financial trends. - Add cash-flow and governance
+analysis. - Separate cyclical weakness from structural deterioration. -
+Add independent challenger agent. - Require source-linked evidence for
+important findings.
+
+PHASE 3 — VALUATION AND DECISION ENGINE - Implement sector-appropriate
+valuation methods. - Produce bear/base/bull valuation ranges. - Add
+margin-of-safety calculations. - Implement the decision matrix and
+confidence. - Make AI/quant disagreement a review state. - Add human
+approval workflow.
+
+PHASE 4 — PORTFOLIO OPTIMIZATION - Reconcile broker holdings. - Add
+concentration and sector-risk views. - Add tax-lot and transaction-cost
+calculations. - Compare capital-allocation alternatives.
+
+PHASE 5 — MONITORING AND BACKTESTING - Add event-driven and periodic
+monitoring. - Add decision history and alerts. - Backtest with bias
+controls and realistic costs. - Run IPS 1.3.D and IPS 1.4 in shadow
+mode.
+
+============================================================ 15.
+ACCEPTANCE TESTS
+============================================================
+
+IPS 1.4 is not ready for live execution until tests demonstrate:
+
+1.  Missing latest results -> NO AUTOMATIC TRADE.
+2.  Incorrect quarter mapping -> detected and blocked.
+3.  Wrong or unknown sector model -> blocked for review.
+4.  AI/quant disagreement -> INVESTIGATE, not automatic SELL.
+5.  Contradictory evidence -> confidence reduced or review required.
+6.  Confirmed governance red flag -> escalated for human review.
+7.  Valuation -> range, assumptions and date displayed.
+8.  Broker holdings mismatch -> execution blocked.
+9.  Tax-lot mismatch -> execution blocked.
+10. Recommendation without evidence -> rejected.
+11. No order can be placed without explicit human approval.
+12. Every decision can be reconstructed from its saved data and model
+    versions.
+
+============================================================ 16.
+SHADOW-MODE VALIDATION
+============================================================
+
+Before replacing IPS 1.3.D, run IPS 1.3.D and IPS 1.4 side by side on
+the same 24-stock portfolio.
+
+Do not execute trades from the shadow-mode recommendations.
+
+Compare: - Recommendation differences. - Data completeness and
+freshness. - Evidence quality and source traceability. - AI/quant
+disagreements. - Sector-model correctness. - Valuation assumptions. -
+Confidence and review outcomes. - Subsequent stock and benchmark
+performance.
+
+Use the results to calibrate score weights, thresholds and workflow
+controls. Do not tune the system solely to reproduce the previous
+recommendations.
+
+============================================================ 17.
+REQUIRED ENGINEERING DOCUMENTS
+============================================================
+
+Create and maintain these five implementation documents:
+
+1.  IPS_1.4_ARCHITECTURE.md System components, boundaries, data flow and
+    deployment architecture.
+
+2.  IPS_1.4_SCORING_ENGINE.md Score definitions, sector models,
+    missing-data handling, weights and tests.
+
+3.  IPS_1.4_AI_AGENTS.md Agent responsibilities, prompts, evidence
+    schema, validation and limits.
+
+4.  IPS_1.4_DATA_MODEL.md Database entities, relationships, provenance
+    and versioning.
+
+5.  IPS_1.4_IMPLEMENTATION_PLAN.md Phases, tasks, dependencies,
+    acceptance tests and rollout plan.
+
+FINAL OPERATING RULE IPS 1.4 is a decision-support and
+capital-allocation system, not an autonomous trading system. Protect
+capital through reliable data, sound fundamental analysis, valuation
+discipline, portfolio context and explicit human approval.
