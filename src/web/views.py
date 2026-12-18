@@ -780,6 +780,35 @@ tr.alloc-row.active td { background: #eff6ff; }
     pointer-events: none;
   }
 }
+.ai-quant-col { min-width: 310px; }
+.ai-details summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.ai-details summary::-webkit-details-marker { display: none; }
+.ai-details summary::after {
+  content: "Show AI Output ▾";
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.ai-details[open] summary::after { content: "Hide AI Output ▴"; }
+.ai-answer-body {
+  white-space: pre-wrap;
+  font-size: 12.5px;
+  line-height: 1.45;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  max-height: 240px;
+  overflow-y: auto;
+}
 
 @media (max-width: 1366px) {
   .topbar-inner { padding: 6px 14px; }
@@ -2519,14 +2548,19 @@ def render_ai_audit_page(data: dict) -> str:
 
             given_at = _e(v.get("verified_at") or v.get("as_of") or "-")
             tools_txt = _e(", ".join(v.get("tools_used", [])))
+            ai_gist = p.get("ai_verdict") or {}
+            gist_cls = _e(ai_gist.get("classification") or ai_gist.get("call") or "")
+            gist_pill = f' · <span class="badge badge-neutral">{gist_cls}</span>' if gist_cls else ""
             v_html = (
                 f'<div id="ai-res-{_e(sym)}" class="{box_cls}" style="margin-top:8px">'
-                f'<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">'
-                f'<span><strong>{_e(v.get("engine", "ollama"))}</strong> · Given: <strong>{given_at}</strong> {age_badge}</span>'
-                f'<span class="muted">Tools: {tools_txt}</span>'
-                f'</div>'
+                f'<details class="ai-details">'
+                f'<summary>'
+                f'<span><strong>{_e(v.get("engine", "ollama"))}</strong> · Given: <strong>{given_at}</strong> {age_badge}{gist_pill}</span>'
+                f'</summary>'
+                f'<div class="muted" style="font-size:11px;margin-top:6px">Tools: {tools_txt}</div>'
+                f'<div class="ai-answer-body">{_e(v.get("answer", ""))}</div>'
+                f'</details>'
                 f'{stale_note}'
-                f'<div style="white-space:pre-wrap;font-size:12.5px;margin-top:6px">{_e(v.get("answer", ""))}</div>'
                 f'</div>'
             )
         else:
@@ -2653,16 +2687,17 @@ def render_ai_audit_page(data: dict) -> str:
             hold_info.get("isin", ""),
             hold_info.get("broker_codes_str", ""),
         )
+        prompt_js_sym = _e(json.dumps(sym))
         rows_html.append(
             f'<tr class="ai-row" data-symbol="{_e(sym)}" data-search="{_e(ai_s_blob)}" data-fresh="{freshness_state}" '
             f'data-qkind="{_e(q_kind)}" data-mismatch="{is_mismatch}">'
             f'<td>{ai_sym_html}</td>'
             f'<td class="sig">{_render_signal_pills(sym, p["act"], p["sig_sum"])}</td>'
-            f'<td><div>{_e(p["prompt"])}</div>{quant_box}{v_html}</td>'
+            f'<td class="ai-quant-col">{quant_box}{v_html}</td>'
             f'<td>{hold_meta}{trade_badge}{exec_btns}{dec_btns}{dec_status_html}'
             f'<div class="action-btns" style="margin-top:8px">'
             f'<button type="button" class="btn-xs btn-coin" onclick="runAiVerify(\'{_e(sym)}\', true, this)">{"Re-validate" if v else "Run AI Verify"}</button>'
-            f'<button type="button" class="btn-xs btn-copy" onclick="copyText({json.dumps(p["prompt"])}, \'Copied 1.3.D prompt for {_e(sym)}\')">Copy Prompt</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="copyAiPrompt({prompt_js_sym})">Copy Prompt</button>'
             f'</div></td>'
             f'</tr>'
         )
@@ -2706,8 +2741,10 @@ def render_ai_audit_page(data: dict) -> str:
         )
     dec_rows_html = "".join(dec_rows_list) or '<tr><td colspan="10" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'
     llm_opts_html = _render_llm_selector_options(data.get("llm"))
+    prompt_map = {str(p.get("symbol") or ""): str(p.get("prompt") or "") for p in pre_exit_list}
 
     body = f"""
+    <script id="ai-prompts-map" type="application/json">{_json_script_safe(prompt_map)}</script>
     <div class="page-header">
       <div>
         <h1 class="page-title">4. Pre-Exit AI Verification Results (IPS [1.3.D])</h1>
@@ -2883,21 +2920,36 @@ def render_ai_audit_page(data: dict) -> str:
           const ageLbl = data.age_label || 'Just now';
           box.className = 'sig-explain-box focused';
           box.innerHTML =
-            `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">` +
-            `<span><strong>${_escHtml(data.engine || 'ollama')}</strong> · Given: <strong>${_escHtml(givenAt)}</strong> ` +
-            `<span class="badge badge-hold">Fresh (${_escHtml(ageLbl)})</span></span>` +
-            `<span class="muted">Tools: ${_escHtml(tools)}</span>` +
-            `</div>` +
-            `<div style="white-space:pre-wrap;font-size:12.5px;margin-top:6px">${_escHtml(data.answer || '')}</div>`;
+            `<details class="ai-details">` +
+            `<summary><span><strong>${_escHtml(data.engine || 'ai')}</strong> · Given: <strong>${_escHtml(givenAt)}</strong> ` +
+            `<span class="badge badge-hold">Fresh (${_escHtml(ageLbl)})</span></span></summary>` +
+            `<div class="muted" style="font-size:11px;margin-top:6px">Tools: ${_escHtml(tools)}</div>` +
+            `<div class="ai-answer-body">${_escHtml(data.answer || '')}</div>` +
+            `</details>`;
         }
         if (btn) btn.textContent = 'Re-validate';
-        showToast('Verified ' + symbol + ' via ' + (data.engine || 'Ollama'));
+        showToast('Verified ' + symbol + ' via ' + (data.engine || 'AI'));
       } catch (err) {
         if (box) { box.className = 'alert-item alert-crit'; box.textContent = 'AI Verify error: ' + err.message; }
         showToast('AI Verify error: ' + err.message, 5000);
         if (btn) btn.textContent = origTxt || 'Run AI Verify';
       } finally {
         if (btn) btn.disabled = false;
+      }
+    }
+
+    function copyAiPrompt(symbol) {
+      try {
+        const el = document.getElementById('ai-prompts-map');
+        const map = JSON.parse((el && el.textContent) || '{}');
+        const promptTxt = map[symbol] || '';
+        if (!promptTxt) {
+          showToast('Prompt unavailable for ' + symbol);
+          return;
+        }
+        copyText(promptTxt, 'Copied 1.3.D prompt for ' + symbol);
+      } catch (err) {
+        showToast('Copy error: ' + err.message);
       }
     }
 
