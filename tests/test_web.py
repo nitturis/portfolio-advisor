@@ -259,6 +259,12 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("C.1 Goal-by-Goal Monthly SIP Deployment", page3)
         self.assertIn("C.2 Consolidated New Monthly Buy Schedule", page3)
         self.assertIn("C.3 Existing Stock &amp; Mutual Fund SIP Audit", page3)
+        self.assertIn("openC3SipFilter('STOP_PAUSE')", page3)
+        self.assertIn("openC3SipFilter('STOP')", page3)
+        self.assertIn("openC3SipFilter('PAUSE')", page3)
+        self.assertIn("openC3SipFilter('STOCK_CONTINUE')", page3)
+        self.assertIn("openC3SipFilter('MF_CONTINUE')", page3)
+        self.assertIn('id="mf-existing-sips"', page3)
         self.assertLess(page3.index('id="mf-consolidated"'), page3.index('data-mfact="ALL"'))
         self.assertGreaterEqual(page3.count("Status &amp; Execute"), 5)
         self.assertLess(

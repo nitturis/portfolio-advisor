@@ -2646,38 +2646,6 @@ def render_stocks_page(data: dict) -> str:
       applyStockFilters();
     }
 
-    function openMfStudyDetail(studyKind, schemeName, subAnchor) {
-      const flashEl = (el) => {
-        if (!el) return;
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        el.classList.remove('mf-row-flash');
-        void el.offsetWidth;
-        el.classList.add('mf-row-flash');
-        setTimeout(() => el.classList.remove('mf-row-flash'), 2200);
-      };
-      if (studyKind === 'passive') {
-        const sec = document.getElementById('mf-passive-audit');
-        flashEl(sec);
-        return;
-      }
-      const det = document.getElementById('mf-study-details');
-      if (det) det.open = true;
-      const containerId = studyKind === 'varsity' ? '#mf-study-2' : (subAnchor || '#mf-study-1');
-      const container = document.querySelector(containerId) || document.getElementById('mf-study-details');
-      if (schemeName && container) {
-        const norm = schemeName.trim().toUpperCase();
-        const rows = Array.from(container.querySelectorAll('tr.mf-sub-row'));
-        const match = rows.find(r => (r.dataset.name || '').trim().toUpperCase() === norm)
-          || rows.find(r => (r.dataset.name || '').trim().toUpperCase().includes(norm));
-        if (match) {
-          if (match.style.display === 'none') match.style.display = '';
-          flashEl(match);
-          return;
-        }
-      }
-      if (container) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-
     document.addEventListener('DOMContentLoaded', () => {
       const llmSel = document.getElementById('ai-llm-select');
       const savedLlm = localStorage.getItem('pa_llm_choice');
@@ -3534,7 +3502,7 @@ def render_mutual_funds_page(data: dict) -> str:
         )
         cad_s = f"{ss['buy_months_1y']} buy-mo/1y · Last {ss['last_buy']}" if ss.get("buy_months_1y") else "Core / ETF Holding"
         exist_sip_rows_list.append(
-            f'<tr>'
+            f'<tr class="exist-sip-row" data-sipkind="{_e(sk)}" data-asset="STOCK">'
             f'<td><strong>{_e(ss["symbol"])}</strong> <span class="badge badge-neutral">Stock SIP</span><div class="muted">{_e(ss["company_name"])} · {_e(ss["broker"])} · {_e(cad_s)}</div></td>'
             f'<td class="num">{_e(ltp_s)}</td>'
             f'<td class="num">{_e(outlay_s)}</td>'
@@ -3546,7 +3514,7 @@ def render_mutual_funds_page(data: dict) -> str:
         sk = ms["sip_kind"]
         nav_s = f"NAV Rs. {ms['cur_nav']:,.2f}" if ms.get("cur_nav") else "-"
         exist_sip_rows_list.append(
-            f'<tr>'
+            f'<tr class="exist-sip-row" data-sipkind="{_e(sk)}" data-asset="MF">'
             f'<td><strong>{_e(ms["name"])}</strong> {_render_broker_badge(ms["broker"], ms.get("b_short", ""))}<div class="muted">{_e(ms["plan_type"])} MF · Val {_inr(ms["value"])} · {_e(ms.get("varsity_call", ""))}</div></td>'
             f'<td class="num">{_e(nav_s)}</td>'
             f'<td class="num">{_inr(ms["value"])} held</td>'
@@ -3554,11 +3522,23 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<div class="muted" style="margin-top:4px">{_e(ms["reason"])}</div></td>'
             f'</tr>'
         )
+    if exist_sip_rows_list:
+        exist_sip_rows_list.append(
+            '<tr id="c3-empty-row" style="display:none"><td colspan="4">'
+            '<div class="alert-item" style="margin:4px 0">No existing Stock/MF SIPs match this filter. '
+            '<button type="button" class="btn-xs btn-copy" onclick="openC3SipFilter(\'ALL\')" style="margin-left:8px">Show All</button></div>'
+            '</td></tr>'
+        )
     exist_sip_rows_html = "".join(exist_sip_rows_list) or '<tr><td colspan="4" class="muted">No existing Stock or Mutual Fund SIPs detected.</td></tr>'
     stock_sips_all = sip_plan.get("existing_stock_sips") or []
-    stop_pause_stock_cnt = sum(1 for x in stock_sips_all if x["sip_kind"] in ("STOP", "PAUSE"))
+    mf_sips_all = sip_plan.get("existing_mf_sips") or []
+    stop_stock_cnt = sum(1 for x in stock_sips_all if x["sip_kind"] == "STOP")
+    pause_stock_cnt = sum(1 for x in stock_sips_all if x["sip_kind"] == "PAUSE")
+    stop_pause_stock_cnt = stop_stock_cnt + pause_stock_cnt
+    stop_all_cnt = stop_stock_cnt + sum(1 for x in mf_sips_all if x["sip_kind"] == "STOP")
+    stop_pause_all_cnt = stop_all_cnt + pause_stock_cnt
     cont_stock_cnt = sum(1 for x in stock_sips_all if x["sip_kind"] == "CONTINUE")
-    cont_mf_cnt = sum(1 for x in (sip_plan.get("existing_mf_sips") or []) if x["sip_kind"] == "CONTINUE")
+    cont_mf_cnt = sum(1 for x in mf_sips_all if x["sip_kind"] == "CONTINUE")
     freed_sip_rs = float(sip_plan.get("freed_stock_sip_amt") or 0.0)
 
     varsity_rows = ""
@@ -3976,12 +3956,32 @@ def render_mutual_funds_page(data: dict) -> str:
         </div>
       </div>
       <section class="kpi-grid" style="margin-bottom:14px">
-        <div class="kpi-card"><div class="kpi-label">Monthly Surplus Budget</div><div class="kpi-val">{_inr(mf['surplus'])}/mo</div><div class="kpi-note">Total Goal Requirement: {_inr(mf['total_req_sip'])}/mo</div></div>
-        <div class="kpi-card"><div class="kpi-label">Freed From Stop/Pause SIPs</div><div class="kpi-val pos">+{_inr(freed_sip_rs)}/mo</div><div class="kpi-note">{stop_pause_stock_cnt} weak/paused Stock SIPs to redirect</div></div>
-        <div class="kpi-card"><div class="kpi-label">Active Continue Stock SIPs</div><div class="kpi-val">{cont_stock_cnt}</div><div class="kpi-note">Quality stocks/ETFs in uptrend</div></div>
-        <div class="kpi-card"><div class="kpi-label">Direct MF Core SIPs Ready</div><div class="kpi-val pos">{cont_mf_cnt}</div><div class="kpi-note">Zero trail commission on Zerodha Coin</div></div>
+        <div class="kpi-card kpi-tile" role="button" tabindex="0" onclick="jumpToC1Goals()" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();jumpToC1Goals();}}">
+          <div class="tile-head"><span class="kpi-label">Monthly Surplus Budget</span><span class="tile-arrow">C.1 Plan ↘</span></div>
+          <div class="kpi-val">{_inr(mf['surplus'])}/mo</div>
+          <div class="kpi-note">Total Goal Requirement: {_inr(mf['total_req_sip'])}/mo</div>
+        </div>
+        <div class="kpi-card kpi-tile kpi-tile-featured" role="button" tabindex="0" onclick="openC3SipFilter('STOP_PAUSE')" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();openC3SipFilter('STOP_PAUSE');}}">
+          <div class="tile-head"><span class="kpi-label">Freed From Stop/Pause SIPs</span><span class="tile-arrow">Show List ↘</span></div>
+          <div class="kpi-val pos">+{_inr(freed_sip_rs)}/mo</div>
+          <div class="kpi-note">{stop_pause_stock_cnt} Stock + {stop_all_cnt - stop_stock_cnt} Regular/Weak MF SIPs to redirect</div>
+          <div class="tile-sublinks">
+            <button type="button" class="tile-mini-pill tile-mini-sell" onclick="event.stopPropagation();openC3SipFilter('STOP')">Stop ({stop_all_cnt})</button>
+            <button type="button" class="tile-mini-pill tile-mini-trim" onclick="event.stopPropagation();openC3SipFilter('PAUSE')">Pause ({pause_stock_cnt})</button>
+          </div>
+        </div>
+        <div class="kpi-card kpi-tile" role="button" tabindex="0" onclick="openC3SipFilter('STOCK_CONTINUE')" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();openC3SipFilter('STOCK_CONTINUE');}}">
+          <div class="tile-head"><span class="kpi-label">Active Continue Stock SIPs</span><span class="tile-arrow">View Stocks ↘</span></div>
+          <div class="kpi-val">{cont_stock_cnt}</div>
+          <div class="kpi-note">Quality stocks/ETFs in uptrend</div>
+        </div>
+        <div class="kpi-card kpi-tile" role="button" tabindex="0" onclick="openC3SipFilter('MF_CONTINUE')" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();openC3SipFilter('MF_CONTINUE');}}">
+          <div class="tile-head"><span class="kpi-label">Direct MF Core SIPs Ready</span><span class="tile-arrow">View Direct ↘</span></div>
+          <div class="kpi-val pos">{cont_mf_cnt}</div>
+          <div class="kpi-note">Zero trail commission on Zerodha Coin</div>
+        </div>
       </section>
-      <h3 style="margin:4px 0 8px;font-size:14.5px">C.1 Goal-by-Goal Monthly SIP Deployment (Target Funds/ETFs, {_e(ref_dt_lbl)} Price &amp; Est. Qty/Mo)</h3>
+      <h3 id="mf-c1-goals" style="margin:4px 0 8px;font-size:14.5px">C.1 Goal-by-Goal Monthly SIP Deployment (Target Funds/ETFs, {_e(ref_dt_lbl)} Price &amp; Est. Qty/Mo)</h3>
       <div class="table-wrap" style="margin-bottom:16px">
         <table>
           <thead><tr><th>Goal</th><th>Status</th><th class="num">Suggested SIP</th><th class="num">Required SIP</th><th>Target Funds / ETFs, Current Price &amp; Est. Qty/Mo</th></tr></thead>
@@ -3995,9 +3995,17 @@ def render_mutual_funds_page(data: dict) -> str:
           <tbody>{sched_rows_html}</tbody>
         </table>
       </div>
-      <details class="card" style="margin-bottom:0;background:#f8fafc">
-        <summary style="cursor:pointer;font-weight:700">C.3 Existing Stock &amp; Mutual Fund SIP Audit ({len(stock_sips_all)} Stock SIPs · {len(sip_plan.get('existing_mf_sips') or [])} MF Holdings) ▾</summary>
+      <details id="mf-existing-sips" class="card" style="margin-bottom:0;background:#f8fafc">
+        <summary style="cursor:pointer;font-weight:700">C.3 Existing Stock &amp; Mutual Fund SIP Audit ({len(stock_sips_all)} Stock SIPs · {len(mf_sips_all)} MF Holdings) ▾</summary>
         <p class="card-sub" style="margin:6px 0 10px">Shows which ongoing Stock &amp; Mutual Fund SIPs to <strong>Continue</strong> vs. <strong>Pause / Stop</strong> so freed monthly cash funds C.1 goals (such as closing the Retirement gap).</p>
+        <div class="pill-group" style="margin-bottom:10px">
+          <button type="button" class="filter-pill active" data-c3f="ALL" onclick="openC3SipFilter('ALL', this, true)">All ({len(stock_sips_all) + len(mf_sips_all)})</button>
+          <button type="button" class="filter-pill" data-c3f="STOP_PAUSE" onclick="openC3SipFilter('STOP_PAUSE', this, true)">Stop / Pause ({stop_pause_all_cnt})</button>
+          <button type="button" class="filter-pill" data-c3f="STOP" onclick="openC3SipFilter('STOP', this, true)">Stop ({stop_all_cnt})</button>
+          <button type="button" class="filter-pill" data-c3f="PAUSE" onclick="openC3SipFilter('PAUSE', this, true)">Pause ({pause_stock_cnt})</button>
+          <button type="button" class="filter-pill" data-c3f="STOCK_CONTINUE" onclick="openC3SipFilter('STOCK_CONTINUE', this, true)">Continue Stocks ({cont_stock_cnt})</button>
+          <button type="button" class="filter-pill" data-c3f="MF_CONTINUE" onclick="openC3SipFilter('MF_CONTINUE', this, true)">Continue Direct MFs ({cont_mf_cnt})</button>
+        </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Instrument &amp; Broker</th><th class="num">Current NAV / LTP</th><th class="num">Est. Monthly Outlay</th><th>Monthly Action &amp; Rationale</th></tr></thead>
@@ -4138,6 +4146,42 @@ def render_mutual_funds_page(data: dict) -> str:
         const matchQ = !q || nm.includes(q);
         row.style.display = (matchB && matchQ) ? '' : 'none';
       });
+    }
+
+    function jumpToC1Goals() {
+      const el = document.getElementById('mf-c1-goals');
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function openC3SipFilter(filterKey, btn, noScroll) {
+      const det = document.getElementById('mf-existing-sips');
+      if (det) det.open = true;
+      document.querySelectorAll('#mf-existing-sips .filter-pill[data-c3f]').forEach(b => {
+        b.classList.toggle('active', b === btn || (!btn && b.dataset.c3f === filterKey));
+      });
+      let vis = 0;
+      document.querySelectorAll('tr.exist-sip-row').forEach(row => {
+        const sk = row.dataset.sipkind || '';
+        const asset = row.dataset.asset || '';
+        let show = true;
+        if (filterKey === 'STOP_PAUSE') show = (sk === 'STOP' || sk === 'PAUSE');
+        else if (filterKey === 'STOP') show = (sk === 'STOP');
+        else if (filterKey === 'PAUSE') show = (sk === 'PAUSE');
+        else if (filterKey === 'STOCK_CONTINUE') show = (asset === 'STOCK' && sk === 'CONTINUE');
+        else if (filterKey === 'MF_CONTINUE') show = (asset === 'MF' && sk === 'CONTINUE');
+        row.style.display = show ? '' : 'none';
+        if (show) vis += 1;
+      });
+      const emptyR = document.getElementById('c3-empty-row');
+      if (emptyR) emptyR.style.display = vis === 0 ? '' : 'none';
+      if (det && !noScroll) {
+        det.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        det.classList.remove('mf-row-flash');
+        void det.offsetWidth;
+        det.classList.add('mf-row-flash');
+        setTimeout(() => det.classList.remove('mf-row-flash'), 1800);
+      }
     }
 
     function openMfStudyDetail(studyKind, schemeName, subAnchor) {
