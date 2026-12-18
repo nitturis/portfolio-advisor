@@ -10,6 +10,11 @@ venv/
 config/user_profile.json
 config/other_assets.json
 config/watchlist.json
+config/llm_providers.json
+
+# API keys & LLM secrets (never commit!)
+llm_secrets/
+*.key
 
 # Personal broker exports, FDs, transaction ledgers, caches & generated reports
 data/inbox/

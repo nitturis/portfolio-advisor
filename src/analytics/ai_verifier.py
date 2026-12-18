@@ -1,9 +1,11 @@
-"""Pre-Exit [1.3.D] AI Verification powered by local Ollama tool-calling + live Screener/NSE data."""
+"""Pre-Exit [1.3.D] AI Verification powered by multi-LLM tool-calling (Online OpenAI-compat/Gnani + Local Ollama)."""
 
+import copy
 from datetime import datetime
 import json
 import os
 import re
+import time
 import urllib.parse
 from typing import Callable
 
@@ -15,7 +17,103 @@ from src.ingest.sector_filings import fetch_sector_kpis_for_symbol
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 DEFAULT_CACHE_PATH = "data/cache/pre_exit_verifications.json"
 DEFAULT_DECISION_HISTORY_PATH = "data/cache/decision_history.json"
+DEFAULT_LLM_CONFIG_PATH = "config/llm_providers.json"
+DEFAULT_LLM_SECRETS_DIR = "llm_secrets"
 PREFERRED_MODELS = ("qwen3:latest", "llama3.2:latest", "qwen3.8:latest", "deepseek-r1:latest")
+
+DEFAULT_LLM_PROVIDERS: list[dict] = [
+    {
+        "id": "gnani",
+        "label": "Gnani Vachana AI (Online)",
+        "kind": "openai_compat",
+        "endpoint": "https://api.vachana.ai/v1/chat/completions",
+        "model": "evon-v3.5",
+        "auth_header": "X-API-Key-ID",
+        "auth_prefix": "",
+        "secret_file": "gnani",
+        "env_var": "GNANI_API_KEY",
+        "extra_body": {"reasoning_effort": "none"},
+        "enabled": True,
+    },
+    {
+        "id": "openai",
+        "label": "OpenAI (Online)",
+        "kind": "openai_compat",
+        "endpoint": "https://api.openai.com/v1/chat/completions",
+        "model": "gpt-4o-mini",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "secret_file": "openai",
+        "env_var": "OPENAI_API_KEY",
+        "extra_body": {},
+        "enabled": True,
+    },
+    {
+        "id": "openrouter",
+        "label": "OpenRouter Multi-Model (Online)",
+        "kind": "openai_compat",
+        "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+        "model": "openai/gpt-4o-mini",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "secret_file": "openrouter",
+        "env_var": "OPENROUTER_API_KEY",
+        "extra_body": {},
+        "enabled": True,
+    },
+    {
+        "id": "gemini",
+        "label": "Google Gemini (OpenAI Compat)",
+        "kind": "openai_compat",
+        "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "model": "gemini-2.5-flash",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "secret_file": "gemini",
+        "env_var": "GEMINI_API_KEY",
+        "extra_body": {},
+        "enabled": True,
+    },
+    {
+        "id": "groq",
+        "label": "Groq Fast Inference (Online)",
+        "kind": "openai_compat",
+        "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+        "model": "llama-3.3-70b-versatile",
+        "auth_header": "Authorization",
+        "auth_prefix": "Bearer ",
+        "secret_file": "groq",
+        "env_var": "GROQ_API_KEY",
+        "extra_body": {},
+        "enabled": True,
+    },
+    {
+        "id": "ollama",
+        "label": "Local Ollama",
+        "kind": "ollama",
+        "endpoint": DEFAULT_OLLAMA_URL,
+        "model": "",
+        "auth_header": "",
+        "auth_prefix": "",
+        "secret_file": "",
+        "env_var": "",
+        "extra_body": {},
+        "enabled": True,
+    },
+]
+
+_PRE_EXIT_SYSTEM_PROMPT = (
+    "You are a disciplined Indian equity analyst performing an IPS [1.3.D] Pre-Exit sanity check. "
+    "ALWAYS call `get_stock_context`, `get_screener_quarterly_results`, and `get_nse_corporate_announcements` "
+    "before answering. Read numbers strictly from `quarters_by_period` (each dict pairs exact quarter with exact metric). "
+    "Never invent or guess a number not returned by the tools. Reply concisely in 5 short bullets: "
+    "(1) Classification: TEMPORARY CYCLE vs. PERMANENT DETERIORATION vs. PEAK VALUATION TRIM, "
+    "(2) Exact Quarterly Trend (cite exact reporting periods & latest announcement dates from tool output), "
+    "(3) Disconfirming / Bull-vs-Bear Evidence & Governance Signal (list any counter-evidence and NSE filing dates), "
+    "(4) What Would Invalidate This Call + 2 exact quarterly KPIs to verify before placing any sell order, "
+    "(5) Final Decision: pick ONE consistent action — EXECUTE SELL if Classification is PERMANENT DETERIORATION (never say HOLD & MONITOR when deteriorating), "
+    "PART-TRIM if PEAK VALUATION TRIM, or HOLD & MONITOR only if TEMPORARY CYCLE with strong ROCE/ROE."
+)
 
 
 def _strip_tags(raw: str) -> str:
@@ -676,43 +774,280 @@ def save_verification_cache(cache_path: str, data: dict[str, dict]) -> None:
         json.dump(data, f, indent=2)
 
 
+def _safe_secret_path(secrets_dir: str, secret_file: str) -> str | None:
+    rel = str(secret_file or "").strip()
+    if not rel:
+        return None
+    base = os.path.abspath(secrets_dir or DEFAULT_LLM_SECRETS_DIR)
+    cand = os.path.abspath(os.path.join(base, os.path.basename(rel)))
+    if not (cand == base or cand.startswith(base + os.sep)):
+        return None
+    return cand
+
+
+def _parse_secret_text(raw: str, preferred_key: str = "") -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    if txt.startswith("{"):
+        try:
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                for k in (preferred_key, "api_key", "key", "token", "secret"):
+                    if k and obj.get(k):
+                        return str(obj[k]).strip()
+                for v in obj.values():
+                    if isinstance(v, str) and v.strip():
+                        return v.strip()
+        except Exception:
+            pass
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not lines:
+        return ""
+    if len(lines) == 1 and "=" not in lines[0]:
+        return lines[0].strip().strip('"').strip("'")
+    for ln in lines:
+        if "=" in ln:
+            k, v = ln.split("=", 1)
+            k_norm = k.strip().upper().removeprefix("EXPORT ")
+            if not preferred_key or k_norm == preferred_key.upper() or k_norm.endswith("API_KEY"):
+                return v.strip().strip('"').strip("'")
+    return lines[0].strip().strip('"').strip("'")
+
+
+def resolve_llm_secret(provider: dict, secrets_dir: str = DEFAULT_LLM_SECRETS_DIR) -> str:
+    """Resolve an LLM API key from `llm_secrets/<file>` first, then environment variables."""
+    env_var = str(provider.get("env_var") or "").strip()
+    sfile = str(provider.get("secret_file") or provider.get("id") or "").strip()
+    if sfile:
+        path = _safe_secret_path(secrets_dir, sfile)
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    val = _parse_secret_text(f.read(), preferred_key=env_var)
+                if val:
+                    return val
+            except OSError:
+                pass
+    if env_var:
+        env_val = str(os.environ.get(env_var) or "").strip()
+        if env_val:
+            return env_val
+    return ""
+
+
+def _mask_secret(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 10:
+        return "***"
+    return f"{s[:5]}...{s[-4:]}"
+
+
+def save_llm_secret(
+    provider_id: str,
+    secret_value: str,
+    secrets_dir: str = DEFAULT_LLM_SECRETS_DIR,
+    secret_file: str = "",
+) -> str:
+    """Persist an API key strictly inside `llm_secrets/` with owner-only `0600` permissions."""
+    pid = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(provider_id or "").strip().lower()).strip("_")
+    if not pid:
+        raise ValueError("Invalid provider id for secret storage.")
+    val = str(secret_value or "").strip()
+    if not val:
+        raise ValueError("Secret value cannot be empty.")
+    fname = os.path.basename(str(secret_file or pid).strip()) or pid
+    path = _safe_secret_path(secrets_dir, fname)
+    if not path:
+        raise ValueError("Invalid secret filename.")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(val + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return os.path.basename(path)
+
+
+def _normalize_provider(raw: dict) -> dict:
+    pid = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(raw.get("id") or "").strip().lower()).strip("_")
+    kind = str(raw.get("kind") or "openai_compat").strip().lower()
+    if kind not in ("ollama", "openai_compat"):
+        kind = "openai_compat"
+    extra = raw.get("extra_body")
+    if isinstance(extra, str):
+        try:
+            extra = json.loads(extra) if extra.strip() else {}
+        except Exception:
+            extra = {}
+    if not isinstance(extra, dict):
+        extra = {}
+    auth_header = str(raw.get("auth_header") or ("Authorization" if kind == "openai_compat" else "")).strip()
+    if "auth_prefix" in raw and raw["auth_prefix"] is not None:
+        auth_prefix = str(raw["auth_prefix"])
+    else:
+        auth_prefix = "Bearer " if auth_header.lower() == "authorization" else ""
+    return {
+        "id": pid,
+        "label": str(raw.get("label") or pid.title()).strip(),
+        "kind": kind,
+        "endpoint": str(raw.get("endpoint") or (DEFAULT_OLLAMA_URL if kind == "ollama" else "")).strip(),
+        "model": str(raw.get("model") or "").strip(),
+        "auth_header": auth_header,
+        "auth_prefix": auth_prefix,
+        "secret_file": os.path.basename(str(raw.get("secret_file") or (pid if kind == "openai_compat" else "")).strip()),
+        "env_var": str(raw.get("env_var") or "").strip(),
+        "extra_body": extra,
+        "enabled": bool(raw.get("enabled", True)),
+    }
+
+
+def load_llm_config(
+    config_path: str = DEFAULT_LLM_CONFIG_PATH,
+    secrets_dir: str = DEFAULT_LLM_SECRETS_DIR,
+) -> dict:
+    """Load merged built-in + custom LLM providers config (never returning raw API secrets)."""
+    by_id: dict[str, dict] = {p["id"]: copy.deepcopy(p) for p in DEFAULT_LLM_PROVIDERS}
+    saved_default = ""
+    if config_path and os.path.exists(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                saved = json.load(f) or {}
+            saved_default = str(saved.get("default_provider") or "").strip().lower()
+            for item in saved.get("providers") or []:
+                if isinstance(item, dict) and item.get("id"):
+                    norm = _normalize_provider(item)
+                    if norm["id"]:
+                        if norm["id"] in by_id:
+                            merged = {**by_id[norm["id"]], **norm}
+                            by_id[norm["id"]] = merged
+                        else:
+                            by_id[norm["id"]] = norm
+        except Exception:
+            pass
+
+    providers = list(by_id.values())
+    if saved_default and saved_default in by_id and by_id[saved_default].get("enabled", True):
+        default_provider = saved_default
+    else:
+        ready_online = next(
+            (
+                p["id"]
+                for p in providers
+                if p["kind"] == "openai_compat" and p.get("enabled", True) and resolve_llm_secret(p, secrets_dir)
+            ),
+            "",
+        )
+        default_provider = ready_online or "ollama"
+    return {"default_provider": default_provider, "providers": providers}
+
+
+def discover_ollama_models(ollama_url: str = DEFAULT_OLLAMA_URL) -> list[str]:
+    resp = requests.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=3)
+    resp.raise_for_status()
+    return [m.get("name", "") for m in resp.json().get("models", []) if m.get("name") and "embed" not in m.get("name", "").lower()]
+
+
+def list_llm_providers(
+    config_path: str = DEFAULT_LLM_CONFIG_PATH,
+    secrets_dir: str = DEFAULT_LLM_SECRETS_DIR,
+    check_ollama: bool = False,
+) -> dict:
+    """Return UI-safe LLM provider metadata including secret status hints and readiness."""
+    cfg = load_llm_config(config_path=config_path, secrets_dir=secrets_dir)
+    out_items: list[dict] = []
+    for p in cfg["providers"]:
+        item = copy.deepcopy(p)
+        if p["kind"] == "ollama":
+            models: list[str] = []
+            ollama_ok = False
+            if check_ollama:
+                try:
+                    models = discover_ollama_models(p["endpoint"] or DEFAULT_OLLAMA_URL)
+                    ollama_ok = bool(models)
+                except Exception:
+                    models = []
+                    ollama_ok = False
+            item["has_key"] = True
+            item["key_hint"] = "Local (No Key)"
+            item["available_models"] = models
+            item["ready"] = (ollama_ok if check_ollama else True) and bool(p.get("enabled", True))
+        else:
+            sec = resolve_llm_secret(p, secrets_dir=secrets_dir)
+            item["has_key"] = bool(sec)
+            item["key_hint"] = _mask_secret(sec) if sec else ""
+            item["available_models"] = [p["model"]] if p.get("model") else []
+            item["ready"] = bool(sec and p.get("endpoint") and p.get("model") and p.get("enabled", True))
+        out_items.append(item)
+    return {"default_provider": cfg["default_provider"], "providers": out_items}
+
+
+def save_llm_config(
+    payload: dict,
+    config_path: str = DEFAULT_LLM_CONFIG_PATH,
+    secrets_dir: str = DEFAULT_LLM_SECRETS_DIR,
+) -> dict:
+    """Save LLM provider definitions into config JSON and optional API keys into `llm_secrets/`."""
+    raw_list = payload.get("providers")
+    if not isinstance(raw_list, list) or not raw_list:
+        raise ValueError("Providers list cannot be empty.")
+
+    saved_providers: list[dict] = []
+    seen_ids: set[str] = set()
+    for row in raw_list:
+        if not isinstance(row, dict) or not str(row.get("id") or "").strip():
+            continue
+        norm = _normalize_provider(row)
+        if not norm["id"] or norm["id"] in seen_ids:
+            continue
+        seen_ids.add(norm["id"])
+        api_key = str(row.get("api_key") or "").strip()
+        if api_key and norm["kind"] == "openai_compat":
+            norm["secret_file"] = save_llm_secret(
+                norm["id"],
+                api_key,
+                secrets_dir=secrets_dir,
+                secret_file=norm.get("secret_file", ""),
+            )
+        saved_providers.append(norm)
+
+    if not saved_providers:
+        raise ValueError("No valid providers supplied.")
+
+    def_id = str(payload.get("default_provider") or "").strip().lower()
+    if def_id not in seen_ids:
+        def_id = saved_providers[0]["id"]
+
+    if config_path:
+        os.makedirs(os.path.dirname(config_path) or ".", exist_ok=True)
+        with open(config_path, "w", encoding="utf-8") as f:
+            json.dump({"default_provider": def_id, "providers": saved_providers}, f, indent=2)
+    return list_llm_providers(config_path=config_path, secrets_dir=secrets_dir, check_ollama=False)
+
+
 def pick_ollama_model(ollama_url: str = DEFAULT_OLLAMA_URL, requested_model: str | None = None) -> str:
     """Discover an installed tool-capable Ollama model from `/api/tags`."""
     if requested_model:
         return requested_model
-    resp = requests.get(f"{ollama_url.rstrip('/')}/api/tags", timeout=5)
-    resp.raise_for_status()
-    models = [m.get("name", "") for m in resp.json().get("models", []) if m.get("name")]
+    models = discover_ollama_models(ollama_url)
     for cand in PREFERRED_MODELS:
         if cand in models:
             return cand
-    for name in models:
-        if "embed" not in name.lower():
-            return name
+    if models:
+        return models[0]
     raise RuntimeError("No non-embedding Ollama models found at " + ollama_url)
 
 
-def run_ollama_pre_exit_verify(
+def _build_pre_exit_tool_runner(
     symbol: str,
-    prompt: str,
     stock_context: dict,
-    ollama_url: str = DEFAULT_OLLAMA_URL,
-    model: str | None = None,
-    cache_path: str | None = DEFAULT_CACHE_PATH,
-    force: bool = False,
     quarters_fetcher: Callable[[str], dict] | None = None,
     announcements_fetcher: Callable[[str], list[dict]] | None = None,
-    chat_poster: Callable[[str, dict], dict] | None = None,
-) -> dict:
-    """Execute IPS [1.3.D] Pre-Exit AI verification via Ollama with Screener/NSE tool calls."""
+) -> Callable[[str, dict], str]:
     sym = str(symbol).strip().upper()
-    if not force and cache_path:
-        cached = load_verification_cache(cache_path)
-        if sym in cached:
-            fresh = compute_verification_freshness(cached[sym].get("as_of"))
-            return {**cached[sym], **fresh, "cached": True}
-
-    chosen_model = model or pick_ollama_model(ollama_url=ollama_url)
     nse_sess = None if (quarters_fetcher and announcements_fetcher) else NseSession()
 
     def _run_tool(name: str, args: dict) -> str:
@@ -749,6 +1084,229 @@ def run_ollama_pre_exit_verify(
             return json.dumps(data, default=str)
         return json.dumps({"error": f"Unknown tool: {name}"})
 
+    return _run_tool
+
+
+def _make_verification_entry(
+    symbol: str,
+    provider: str,
+    chosen_model: str,
+    tools_used: list[str],
+    final_text: str,
+    cache_path: str | None = DEFAULT_CACHE_PATH,
+) -> dict:
+    as_of_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    fresh = compute_verification_freshness(as_of_str)
+    entry = {
+        "ok": True,
+        "symbol": symbol,
+        "provider": provider,
+        "engine": f"{provider}:{chosen_model}",
+        "tools_used": list(dict.fromkeys(tools_used)),
+        "answer": final_text,
+        "as_of": as_of_str,
+        **fresh,
+        "cached": False,
+    }
+    if cache_path:
+        cache = load_verification_cache(cache_path)
+        cache[symbol] = entry
+        save_verification_cache(cache_path, cache)
+    return entry
+
+
+def _extract_http_error_detail(resp: requests.Response) -> str:
+    try:
+        j = resp.json()
+        if isinstance(j, dict):
+            err = j.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return str(err["message"])
+            if j.get("detail"):
+                return str(j["detail"])
+            if err:
+                return str(err)
+    except Exception:
+        pass
+    return (resp.text or resp.reason or f"HTTP {resp.status_code}")[:280]
+
+
+def run_openai_compat_pre_exit_verify(
+    symbol: str,
+    prompt: str,
+    stock_context: dict,
+    endpoint: str,
+    api_key: str,
+    model: str,
+    provider_id: str = "openai",
+    auth_header: str = "Authorization",
+    auth_prefix: str = "Bearer ",
+    extra_body: dict | None = None,
+    cache_path: str | None = DEFAULT_CACHE_PATH,
+    force: bool = False,
+    quarters_fetcher: Callable[[str], dict] | None = None,
+    announcements_fetcher: Callable[[str], list[dict]] | None = None,
+    chat_poster: Callable[[str, dict, dict], dict] | None = None,
+) -> dict:
+    """Execute IPS [1.3.D] verification via any OpenAI-compatible `/chat/completions` endpoint (Gnani, OpenAI, etc.)."""
+    sym = str(symbol).strip().upper()
+    if not force and cache_path:
+        cached = load_verification_cache(cache_path)
+        if sym in cached:
+            fresh = compute_verification_freshness(cached[sym].get("as_of"))
+            return {**cached[sym], **fresh, "cached": True}
+
+    if not endpoint:
+        raise RuntimeError(f"LLM provider '{provider_id}' has no endpoint configured.")
+    if not api_key and chat_poster is None:
+        raise RuntimeError(f"No API key configured for '{provider_id}'. Add one in Settings -> AI/LLM Providers or llm_secrets/.")
+    chosen_model = str(model or "").strip()
+    if not chosen_model:
+        raise RuntimeError(f"No model configured for '{provider_id}'.")
+
+    run_tool = _build_pre_exit_tool_runner(
+        sym,
+        stock_context,
+        quarters_fetcher=quarters_fetcher,
+        announcements_fetcher=announcements_fetcher,
+    )
+    headers = {"Content-Type": "application/json"}
+    if auth_header and api_key:
+        headers[auth_header] = f"{auth_prefix}{api_key}"
+
+    def _post_chat(payload: dict) -> dict:
+        if chat_poster is not None:
+            return chat_poster(endpoint, headers, payload)
+        r = requests.post(endpoint, headers=headers, json=payload, timeout=90)
+        if r.status_code >= 400:
+            raise RuntimeError(f"{provider_id} HTTP {r.status_code}: {_extract_http_error_detail(r)}")
+        return r.json()
+
+    user_content = f"Symbol: {sym}\nAction context: {stock_context.get('action_summary', '')}\nQuestion: {prompt}"
+    messages: list[dict] = [
+        {"role": "system", "content": _PRE_EXIT_SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
+
+    tools_used: list[str] = []
+    final_text = ""
+    use_tools = True
+    extra = {k: v for k, v in (extra_body or {}).items() if k not in ("model", "messages", "tools")}
+
+    for turn in range(6):
+        payload: dict = {
+            "model": chosen_model,
+            "messages": messages,
+            "temperature": 0.1,
+            **extra,
+        }
+        if use_tools:
+            payload["tools"] = TOOL_DEFINITIONS
+
+        try:
+            resp = _post_chat(payload)
+        except RuntimeError as exc:
+            # Automatic fallback if an online endpoint/model does not accept OpenAI `tools`
+            if use_tools and turn == 0 and any(w in str(exc).lower() for w in ("tool", "function", "400", "422", "unsupported")):
+                use_tools = False
+                prefetched = {
+                    "stock_context": json.loads(run_tool("get_stock_context", {"symbol": sym})),
+                    "screener_quarters": json.loads(run_tool("get_screener_quarterly_results", {"symbol": sym})),
+                    "nse_announcements": json.loads(run_tool("get_nse_corporate_announcements", {"symbol": sym})),
+                }
+                tools_used.extend(["get_stock_context", "get_screener_quarterly_results", "get_nse_corporate_announcements"])
+                messages = [
+                    {"role": "system", "content": _PRE_EXIT_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"{user_content}\n\n"
+                            f"Live tool evidence (already fetched):\n{json.dumps(prefetched, default=str)[:9000]}"
+                        ),
+                    },
+                ]
+                continue
+            raise
+
+        choices = resp.get("choices") or []
+        msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else None) or {}
+        tool_calls = msg.get("tool_calls") or []
+        if tool_calls and use_tools:
+            assistant_msg: dict = {
+                "role": "assistant",
+                "content": msg.get("content") or "",
+                "tool_calls": tool_calls,
+            }
+            messages.append(assistant_msg)
+            for idx, tc in enumerate(tool_calls):
+                fn = tc.get("function") or {}
+                fn_name = str(fn.get("name") or "")
+                fn_args = fn.get("arguments") or {}
+                if isinstance(fn_args, str):
+                    try:
+                        fn_args = json.loads(fn_args)
+                    except Exception:
+                        fn_args = {}
+                tools_used.append(fn_name)
+                result_str = run_tool(fn_name, fn_args)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": str(tc.get("id") or f"call_{turn}_{idx}"),
+                    "name": fn_name,
+                    "content": result_str,
+                })
+            continue
+
+        content_val = msg.get("content")
+        if isinstance(content_val, list):
+            final_text = "".join(
+                str(part.get("text") or "") for part in content_val if isinstance(part, dict)
+            ).strip()
+        else:
+            final_text = str(content_val or "").strip()
+        break
+
+    if not final_text:
+        raise RuntimeError(f"{provider_id} model '{chosen_model}' did not return a final answer for {sym}.")
+
+    return _make_verification_entry(
+        sym,
+        provider=provider_id,
+        chosen_model=chosen_model,
+        tools_used=tools_used,
+        final_text=final_text,
+        cache_path=cache_path,
+    )
+
+
+def run_ollama_pre_exit_verify(
+    symbol: str,
+    prompt: str,
+    stock_context: dict,
+    ollama_url: str = DEFAULT_OLLAMA_URL,
+    model: str | None = None,
+    cache_path: str | None = DEFAULT_CACHE_PATH,
+    force: bool = False,
+    quarters_fetcher: Callable[[str], dict] | None = None,
+    announcements_fetcher: Callable[[str], list[dict]] | None = None,
+    chat_poster: Callable[[str, dict], dict] | None = None,
+) -> dict:
+    """Execute IPS [1.3.D] Pre-Exit AI verification via Ollama with Screener/NSE tool calls."""
+    sym = str(symbol).strip().upper()
+    if not force and cache_path:
+        cached = load_verification_cache(cache_path)
+        if sym in cached:
+            fresh = compute_verification_freshness(cached[sym].get("as_of"))
+            return {**cached[sym], **fresh, "cached": True}
+
+    chosen_model = model or pick_ollama_model(ollama_url=ollama_url)
+    run_tool = _build_pre_exit_tool_runner(
+        sym,
+        stock_context,
+        quarters_fetcher=quarters_fetcher,
+        announcements_fetcher=announcements_fetcher,
+    )
+
     def _post_chat(payload: dict) -> dict:
         if chat_poster is not None:
             return chat_poster(f"{ollama_url.rstrip('/')}/api/chat", payload)
@@ -757,21 +1315,7 @@ def run_ollama_pre_exit_verify(
         return r.json()
 
     messages: list[dict] = [
-        {
-            "role": "system",
-            "content": (
-                "You are a disciplined Indian equity analyst performing an IPS [1.3.D] Pre-Exit sanity check. "
-                "ALWAYS call `get_stock_context`, `get_screener_quarterly_results`, and `get_nse_corporate_announcements` "
-                "before answering. Read numbers strictly from `quarters_by_period` (each dict pairs exact quarter with exact metric). "
-                "Never invent or guess a number not returned by the tools. Reply concisely in 5 short bullets: "
-                "(1) Classification: TEMPORARY CYCLE vs. PERMANENT DETERIORATION vs. PEAK VALUATION TRIM, "
-                "(2) Exact Quarterly Trend (cite exact reporting periods & latest announcement dates from tool output), "
-                "(3) Disconfirming / Bull-vs-Bear Evidence & Governance Signal (list any counter-evidence and NSE filing dates), "
-                "(4) What Would Invalidate This Call + 2 exact quarterly KPIs to verify before placing any sell order, "
-                "(5) Final Decision: pick ONE consistent action — EXECUTE SELL if Classification is PERMANENT DETERIORATION (never say HOLD & MONITOR when deteriorating), "
-                "PART-TRIM if PEAK VALUATION TRIM, or HOLD & MONITOR only if TEMPORARY CYCLE with strong ROCE/ROE."
-            ),
-        },
+        {"role": "system", "content": _PRE_EXIT_SYSTEM_PROMPT},
         {
             "role": "user",
             "content": f"Symbol: {sym}\nAction context: {stock_context.get('action_summary', '')}\nQuestion: {prompt}",
@@ -805,7 +1349,7 @@ def run_ollama_pre_exit_verify(
                     except Exception:
                         fn_args = {}
                 tools_used.append(fn_name)
-                result_str = _run_tool(fn_name, fn_args)
+                result_str = run_tool(fn_name, fn_args)
                 messages.append({
                     "role": "tool",
                     "name": fn_name,
@@ -819,20 +1363,127 @@ def run_ollama_pre_exit_verify(
     if not final_text:
         raise RuntimeError(f"Ollama model '{chosen_model}' did not return a final answer for {sym}.")
 
-    as_of_str = datetime.now().strftime("%Y-%m-%d %H:%M")
-    fresh = compute_verification_freshness(as_of_str)
-    entry = {
-        "ok": True,
-        "symbol": sym,
-        "engine": f"ollama:{chosen_model}",
-        "tools_used": list(dict.fromkeys(tools_used)),
-        "answer": final_text,
-        "as_of": as_of_str,
-        **fresh,
-        "cached": False,
+    return _make_verification_entry(
+        sym,
+        provider="ollama",
+        chosen_model=chosen_model,
+        tools_used=tools_used,
+        final_text=final_text,
+        cache_path=cache_path,
+    )
+
+
+def run_pre_exit_verify(
+    symbol: str,
+    prompt: str,
+    stock_context: dict,
+    provider_id: str | None = None,
+    model: str | None = None,
+    llm_config_path: str = DEFAULT_LLM_CONFIG_PATH,
+    secrets_dir: str = DEFAULT_LLM_SECRETS_DIR,
+    cache_path: str | None = DEFAULT_CACHE_PATH,
+    force: bool = False,
+    quarters_fetcher: Callable[[str], dict] | None = None,
+    announcements_fetcher: Callable[[str], list[dict]] | None = None,
+) -> dict:
+    """Unified dispatcher routing Pre-Exit [1.3.D] verification to Ollama or any OpenAI-compat LLM."""
+    cfg = load_llm_config(config_path=llm_config_path, secrets_dir=secrets_dir)
+    chosen_id = str(provider_id or cfg["default_provider"] or "ollama").strip().lower()
+    provider = next((p for p in cfg["providers"] if p["id"] == chosen_id), None)
+    if provider is None:
+        raise ValueError(f"Unknown LLM provider '{chosen_id}'.")
+
+    chosen_model = str(model or "").strip() or str(provider.get("model") or "").strip()
+    if provider["kind"] == "ollama":
+        return run_ollama_pre_exit_verify(
+            symbol=symbol,
+            prompt=prompt,
+            stock_context=stock_context,
+            ollama_url=provider.get("endpoint") or DEFAULT_OLLAMA_URL,
+            model=chosen_model or None,
+            cache_path=cache_path,
+            force=force,
+            quarters_fetcher=quarters_fetcher,
+            announcements_fetcher=announcements_fetcher,
+        )
+
+    api_key = resolve_llm_secret(provider, secrets_dir=secrets_dir)
+    return run_openai_compat_pre_exit_verify(
+        symbol=symbol,
+        prompt=prompt,
+        stock_context=stock_context,
+        endpoint=provider.get("endpoint") or "",
+        api_key=api_key,
+        model=chosen_model,
+        provider_id=provider["id"],
+        auth_header=provider.get("auth_header") or "Authorization",
+        auth_prefix=provider.get("auth_prefix", ""),
+        extra_body=provider.get("extra_body") or {},
+        cache_path=cache_path,
+        force=force,
+        quarters_fetcher=quarters_fetcher,
+        announcements_fetcher=announcements_fetcher,
+    )
+
+
+def test_llm_provider_connection(
+    provider_id: str,
+    model: str | None = None,
+    llm_config_path: str = DEFAULT_LLM_CONFIG_PATH,
+    secrets_dir: str = DEFAULT_LLM_SECRETS_DIR,
+) -> dict:
+    """Run a quick non-destructive latency/connectivity probe on an LLM provider without exposing keys."""
+    cfg = load_llm_config(config_path=llm_config_path, secrets_dir=secrets_dir)
+    pid = str(provider_id or "").strip().lower()
+    provider = next((p for p in cfg["providers"] if p["id"] == pid), None)
+    if provider is None:
+        raise ValueError(f"Unknown LLM provider '{pid}'.")
+
+    t0 = time.monotonic()
+    if provider["kind"] == "ollama":
+        url = provider.get("endpoint") or DEFAULT_OLLAMA_URL
+        models = discover_ollama_models(url)
+        chosen = str(model or "").strip() or (models[0] if models else "")
+        return {
+            "ok": True,
+            "provider": pid,
+            "model": chosen or "none",
+            "models": models,
+            "latency_ms": int((time.monotonic() - t0) * 1000),
+            "reply": f"{len(models)} model(s) ready on Ollama",
+        }
+
+    api_key = resolve_llm_secret(provider, secrets_dir=secrets_dir)
+    if not api_key:
+        raise RuntimeError(f"No API key found in '{secrets_dir}/' or env '{provider.get('env_var', '')}'.")
+    endpoint = provider.get("endpoint") or ""
+    chosen = str(model or "").strip() or str(provider.get("model") or "").strip()
+    if not endpoint or not chosen:
+        raise ValueError("Endpoint and model must be configured before testing.")
+
+    headers = {"Content-Type": "application/json"}
+    auth_header = provider.get("auth_header") or "Authorization"
+    auth_prefix = provider.get("auth_prefix", "")
+    headers[auth_header] = f"{auth_prefix}{api_key}"
+
+    extra = {k: v for k, v in (provider.get("extra_body") or {}).items() if k not in ("model", "messages")}
+    payload = {
+        "model": chosen,
+        "messages": [{"role": "user", "content": "Reply with OK"}],
+        "max_tokens": 16,
+        **extra,
     }
-    if cache_path:
-        cache = load_verification_cache(cache_path)
-        cache[sym] = entry
-        save_verification_cache(cache_path, cache)
-    return entry
+    r = requests.post(endpoint, headers=headers, json=payload, timeout=20)
+    if r.status_code >= 400:
+        raise RuntimeError(f"HTTP {r.status_code}: {_extract_http_error_detail(r)}")
+    data = r.json()
+    choices = data.get("choices") or []
+    msg = (choices[0].get("message") if choices and isinstance(choices[0], dict) else {}) or {}
+    reply = str(msg.get("content") or "OK").strip()[:120]
+    return {
+        "ok": True,
+        "provider": pid,
+        "model": chosen,
+        "latency_ms": int((time.monotonic() - t0) * 1000),
+        "reply": reply,
+    }

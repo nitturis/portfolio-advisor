@@ -134,6 +134,8 @@ class WebDashboardTests(unittest.TestCase):
             watchlist_path=os.path.join(self.tmp.name, "watchlist.json"),
             sector_kpis_cache_path=os.path.join(self.tmp.name, "sector_kpis.json"),
             history_db_path=os.path.join(self.tmp.name, "history.db"),
+            llm_config_path=os.path.join(self.tmp.name, "llm_providers.json"),
+            llm_secrets_dir=os.path.join(self.tmp.name, "llm_secrets"),
             reports_dir=os.path.join(self.tmp.name, "reports"),
         )
         with open(self.cfg.verifications_cache_path, "w", encoding="utf-8") as f:
@@ -462,10 +464,50 @@ class WebDashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("Strong deposit franchise", html3)
 
-        # Verify AI Audit page includes Decision Outcome Tracker heading
+        # Verify AI Audit page includes Decision Outcome Tracker & LLM Selector, and /api/llm-config works safely
         status_ai, ai_html = self._get("/ai-audit")
         self.assertEqual(status_ai, 200)
         self.assertIn("Decision History &amp; Post-Call Outcome Tracker", ai_html)
+        self.assertIn('id="ai-llm-select"', ai_html)
+
+        status_set, set_html = self._get("/settings")
+        self.assertEqual(status_set, 200)
+        self.assertIn('id="llm-tbody"', set_html)
+
+        llm_save_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/llm-config",
+            data=json.dumps({
+                "default_provider": "gnani",
+                "providers": [
+                    {
+                        "id": "gnani",
+                        "label": "Gnani Vachana AI",
+                        "kind": "openai_compat",
+                        "endpoint": "https://api.vachana.ai/v1/chat/completions",
+                        "model": "evon-v3.5",
+                        "auth_header": "X-API-Key-ID",
+                        "auth_prefix": "",
+                        "extra_body": {"reasoning_effort": "none"},
+                        "api_key": "fake_gnani_secret_for_web_test_999",
+                        "enabled": True,
+                    }
+                ],
+            }).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(llm_save_req) as resp:
+            self.assertEqual(resp.status, 200)
+            out_llm = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(out_llm["ok"])
+            self.assertNotIn("fake_gnani_secret_for_web_test_999", json.dumps(out_llm))
+            gnani_row = next(p for p in out_llm["providers"] if p["id"] == "gnani")
+            self.assertTrue(gnani_row["ready"])
+            self.assertTrue(gnani_row["has_key"])
+
+        st_get_llm, raw_get_llm = self._get("/api/llm-config")
+        self.assertEqual(st_get_llm, 200)
+        self.assertNotIn("fake_gnani_secret_for_web_test_999", raw_get_llm)
 
 
 if __name__ == "__main__":

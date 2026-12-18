@@ -1,0 +1,46 @@
+{
+  "default_provider": "gnani",
+  "providers": [
+    {
+      "id": "gnani",
+      "label": "Gnani Vachana AI (Online)",
+      "kind": "openai_compat",
+      "endpoint": "https://api.vachana.ai/v1/chat/completions",
+      "model": "evon-v3.5",
+      "auth_header": "X-API-Key-ID",
+      "auth_prefix": "",
+      "secret_file": "gnani",
+      "env_var": "GNANI_API_KEY",
+      "extra_body": {
+        "reasoning_effort": "none"
+      },
+      "enabled": true
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI (Online)",
+      "kind": "openai_compat",
+      "endpoint": "https://api.openai.com/v1/chat/completions",
+      "model": "gpt-4o-mini",
+      "auth_header": "Authorization",
+      "auth_prefix": "Bearer ",
+      "secret_file": "openai",
+      "env_var": "OPENAI_API_KEY",
+      "extra_body": {},
+      "enabled": true
+    },
+    {
+      "id": "ollama",
+      "label": "Local Ollama",
+      "kind": "ollama",
+      "endpoint": "http://127.0.0.1:11434",
+      "model": "",
+      "auth_header": "",
+      "auth_prefix": "",
+      "secret_file": "",
+      "env_var": "",
+      "extra_body": {},
+      "enabled": true
+    }
+  ]
+}

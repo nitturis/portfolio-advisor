@@ -27,6 +27,53 @@ def _badge_for_action(action_kind: str, label: str) -> str:
     return f'<span class="badge {cls}">{_e(label)}</span>'
 
 
+def _render_llm_selector_options(llm_info: dict | None) -> str:
+    info = llm_info or {}
+    default_id = str(info.get("default_provider") or "ollama").strip().lower()
+    providers = info.get("providers") or []
+    ready_opts: list[str] = []
+    other_opts: list[str] = []
+
+    for p in providers:
+        if not p.get("enabled", True):
+            continue
+        pid = str(p.get("id") or "").strip()
+        lbl = str(p.get("label") or pid).strip()
+        kind = str(p.get("kind") or "")
+        model = str(p.get("model") or "").strip()
+        sel_flag = pid == default_id
+        if kind == "ollama":
+            avail_m = [str(m) for m in (p.get("available_models") or []) if m]
+            if avail_m:
+                auto_sel = " selected" if sel_flag and not model else ""
+                ready_opts.append(
+                    f'<option value="{_e(pid)}::"{auto_sel}>{_e(lbl)} · Auto ({_e(avail_m[0])})</option>'
+                )
+                for mname in avail_m:
+                    m_sel = " selected" if sel_flag and model == mname else ""
+                    ready_opts.append(
+                        f'<option value="{_e(pid)}::{_e(mname)}"{m_sel}>{_e(lbl)} · {_e(mname)}</option>'
+                    )
+            else:
+                other_opts.append(
+                    f'<option value="{_e(pid)}::{_e(model)}">{_e(lbl)} (Offline / Check Ollama)</option>'
+                )
+        else:
+            if p.get("ready"):
+                sel_attr = " selected" if sel_flag else ""
+                ready_opts.append(
+                    f'<option value="{_e(pid)}::{_e(model)}"{sel_attr}>{_e(lbl)} · {_e(model)}</option>'
+                )
+            else:
+                other_opts.append(
+                    f'<option value="{_e(pid)}::{_e(model)}" disabled>{_e(lbl)} · {_e(model)} (No API Key — Setup in Settings)</option>'
+                )
+
+    if not ready_opts and not other_opts:
+        return '<option value="ollama::">Local Ollama (Auto)</option>'
+    return "".join(ready_opts + other_opts)
+
+
 def _stock_search_blob(
     symbol: str,
     company_name: str = "",
@@ -2175,6 +2222,12 @@ def render_stocks_page(data: dict) -> str:
     }
 
     document.addEventListener('DOMContentLoaded', () => {
+      const llmSel = document.getElementById('ai-llm-select');
+      const savedLlm = localStorage.getItem('pa_llm_choice');
+      if (llmSel && savedLlm) {
+        const opt = Array.from(llmSel.options).find(o => o.value === savedLlm && !o.disabled);
+        if (opt) llmSel.value = savedLlm;
+      }
       const params = new URLSearchParams(window.location.search);
       const actParam = (params.get('action') || params.get('filter') || '').trim().toUpperCase();
       if (actParam) {
@@ -2534,6 +2587,7 @@ def render_ai_audit_page(data: dict) -> str:
             f'<td class="num">{_e(d.get("qty", 0))}</td><td>{_e(d.get("tax_bucket"))}</td></tr>'
         )
     dec_rows_html = "".join(dec_rows_list) or '<tr><td colspan="10" class="muted">No decisions recorded yet. Click Approve, Executed, or Defer on any row above.</td></tr>'
+    llm_opts_html = _render_llm_selector_options(data.get("llm"))
 
     body = f"""
     <div class="page-header">
@@ -2541,7 +2595,14 @@ def render_ai_audit_page(data: dict) -> str:
         <h1 class="page-title">4. Pre-Exit AI Verification Results (IPS [1.3.D])</h1>
         <p class="page-sub">Quantitative 0–100 IPS scorecard resolves mixed/hedged AI responses into clear <strong>EXECUTE SELL</strong>, <strong>PART-TRIM</strong>, or <strong>HOLD</strong> actions with direct execution.</p>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px">
+          <span>LLM:</span>
+          <select id="ai-llm-select" class="input-sm" onchange="localStorage.setItem('pa_llm_choice', this.value)">
+            {llm_opts_html}
+          </select>
+        </label>
+        <a href="/settings#llm-providers" class="btn btn-outline">Configure LLMs ↗</a>
         <a href="/stocks" class="btn btn-outline">← Back to Stocks &amp; Brokers</a>
         <button type="button" class="btn btn-dark" onclick="verifyBatch('STALE')">Re-validate All Stale (&gt;7d)</button>
         <button type="button" class="btn btn-primary" onclick="verifyBatch('PENDING')">Verify Pending</button>
@@ -2641,6 +2702,12 @@ def render_ai_audit_page(data: dict) -> str:
     }
 
     document.addEventListener('DOMContentLoaded', () => {
+      const llmSel = document.getElementById('ai-llm-select');
+      const savedLlm = localStorage.getItem('pa_llm_choice');
+      if (llmSel && savedLlm) {
+        const opt = Array.from(llmSel.options).find(o => o.value === savedLlm && !o.disabled);
+        if (opt) llmSel.value = savedLlm;
+      }
       const params = new URLSearchParams(window.location.search);
       const qf = (params.get('filter') || '').trim().toUpperCase();
       if (qf && document.querySelector(`.toolbar .filter-pill[data-fkey="${qf}"]`)) {
@@ -2675,13 +2742,19 @@ def render_ai_audit_page(data: dict) -> str:
       const box = document.getElementById('ai-res-' + symbol);
       const row = box ? box.closest('tr.ai-row') : null;
       const origTxt = btn ? btn.textContent : '';
+      const llmSel = document.getElementById('ai-llm-select');
+      const rawChoice = llmSel ? String(llmSel.value || '') : '';
+      const parts = rawChoice.split('::');
+      const provider = parts[0] || '';
+      const model = parts.slice(1).join('::') || '';
+      const chosenLbl = (llmSel && llmSel.selectedOptions && llmSel.selectedOptions[0]) ? llmSel.selectedOptions[0].textContent : 'AI';
       if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
-      if (box) { box.className = 'sig-explain-box'; box.textContent = 'Calling Ollama + Screener Quarters + NSE Filings for ' + symbol + '...'; }
+      if (box) { box.className = 'sig-explain-box'; box.textContent = 'Calling ' + chosenLbl + ' + Screener Quarters + NSE Filings for ' + symbol + '...'; }
       try {
         const res = await fetch('/api/verify-exit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ symbol, force: Boolean(force) }),
+          body: JSON.stringify({ symbol, force: Boolean(force), provider: provider || null, model: model || null }),
         });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || 'Verification failed');
@@ -3183,6 +3256,12 @@ def render_mutual_funds_page(data: dict) -> str:
     }
 
     document.addEventListener('DOMContentLoaded', () => {
+      const llmSel = document.getElementById('ai-llm-select');
+      const savedLlm = localStorage.getItem('pa_llm_choice');
+      if (llmSel && savedLlm) {
+        const opt = Array.from(llmSel.options).find(o => o.value === savedLlm && !o.disabled);
+        if (opt) llmSel.value = savedLlm;
+      }
       const params = new URLSearchParams(window.location.search);
       const act = (params.get('action') || params.get('filter') || '').trim().toUpperCase();
       if (act) {
@@ -3219,6 +3298,65 @@ def render_settings_page(data: dict) -> str:
     }
     real_estate = other_assets.get("real_estate_and_land") or []
     planned = other_assets.get("planned_purchases") or []
+    llm_info = data.get("llm") or {}
+    llm_default = str(llm_info.get("default_provider") or "ollama")
+    llm_providers = llm_info.get("providers") or []
+
+    llm_default_opts = "".join(
+        f'<option value="{_e(p.get("id"))}" {"selected" if str(p.get("id")) == llm_default else ""}>{_e(p.get("label"))} ({_e(p.get("model") or "Auto")})</option>'
+        for p in llm_providers
+    )
+    llm_rows_list: list[str] = []
+    for p in llm_providers:
+        pid = str(p.get("id") or "")
+        kind = str(p.get("kind") or "openai_compat")
+        is_ollama = kind == "ollama"
+        extra_str = json.dumps(p.get("extra_body") or {})
+        key_hint = str(p.get("key_hint") or "")
+        has_key = bool(p.get("has_key"))
+        if is_ollama:
+            avail_m = p.get("available_models") or []
+            status_badge = (
+                f'<span class="badge badge-hold">Online ({len(avail_m)} models)</span>'
+                if avail_m else '<span class="badge badge-trim">Check Local Ollama</span>'
+            )
+            key_cell = f'{status_badge}<div class="muted" style="font-size:11px">No API key needed</div>'
+        else:
+            status_badge = (
+                f'<span class="badge badge-hold">Key Set ({_e(key_hint)})</span>'
+                if has_key else '<span class="badge badge-trim">No Key</span>'
+            )
+            key_ph = "Leave blank to keep saved key" if has_key else "Paste API key (saved to llm_secrets/)"
+            key_cell = (
+                f'{status_badge}'
+                f'<input type="password" autocomplete="new-password" class="input-sm llm-apikey" '
+                f'style="width:100%;min-width:170px;margin-top:4px" placeholder="{key_ph}">'
+            )
+        llm_rows_list.append(
+            f'<tr class="dyn-row llm-row">'
+            f'<td><input class="input-sm llm-id" style="width:92px" value="{_e(pid)}" placeholder="e.g. openai">'
+            f'<input class="input-sm llm-label" style="width:100%;min-width:140px;margin-top:4px" value="{_e(p.get("label", ""))}" placeholder="Display label"></td>'
+            f'<td><select class="input-sm llm-kind">'
+            f'<option value="openai_compat" {"selected" if not is_ollama else ""}>OpenAI / Online</option>'
+            f'<option value="ollama" {"selected" if is_ollama else ""}>Local Ollama</option>'
+            f'</select><div style="margin-top:4px"><label class="muted" style="font-size:11px">'
+            f'<input type="checkbox" class="llm-enabled" {"checked" if p.get("enabled", True) else ""}> Enabled</label></div></td>'
+            f'<td><input class="input-sm llm-endpoint" style="width:100%;min-width:210px" value="{_e(p.get("endpoint", ""))}" placeholder="https://api.openai.com/v1/chat/completions">'
+            f'<input class="input-sm llm-extra" style="width:100%;min-width:210px;margin-top:4px;font-family:monospace;font-size:11px" value="{_e(extra_str)}" placeholder="{{}}"></td>'
+            f'<td><input class="input-sm llm-model" style="width:140px" value="{_e(p.get("model", ""))}" placeholder="model id">'
+            f'<div style="display:flex;gap:4px;margin-top:4px">'
+            f'<input class="input-sm llm-authhdr" style="width:110px" value="{_e(p.get("auth_header", ""))}" placeholder="Authorization">'
+            f'<input class="input-sm llm-authpfx" style="width:68px" value="{_e(p.get("auth_prefix", ""))}" placeholder="Bearer ">'
+            f'</div></td>'
+            f'<td><input type="hidden" class="llm-secfile" value="{_e(p.get("secret_file", ""))}">'
+            f'<input type="hidden" class="llm-envvar" value="{_e(p.get("env_var", ""))}">{key_cell}</td>'
+            f'<td><div class="action-btns">'
+            f'<button type="button" class="btn-xs btn-coin" onclick="testLlmProviderRow(this)">Test</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button>'
+            f'</div><div class="muted llm-test-out" style="font-size:11px;margin-top:4px"></div></td>'
+            f'</tr>'
+        )
+    llm_rows_html = "".join(llm_rows_list)
 
     goal_rows_html = "".join(
         f'<tr class="dyn-row goal-row">'
@@ -3456,6 +3594,28 @@ def render_settings_page(data: dict) -> str:
         <table>
           <thead><tr><th>Property Name</th><th>Type</th><th>Purchase Date</th><th>Purchase Value</th><th>Current Est. Value</th><th>Exit Year</th><th></th></tr></thead>
           <tbody id="re-tbody">{re_rows_html}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="llm-providers" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">AI / LLM Providers &amp; Online APIs (Gnani · OpenAI · Ollama · Custom)</h2>
+          <p class="card-sub">Configure multiple online OpenAI-compatible endpoints and local Ollama. API keys are stored strictly in local <code>llm_secrets/</code> (gitignored) and are never sent back to the browser.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <label class="muted" style="font-size:12px">Default Engine:
+            <select id="llm-default-provider" class="input-sm">{llm_default_opts}</select>
+          </label>
+          <button type="button" class="btn btn-outline" onclick="addLlmProviderRow()">+ Add LLM Provider</button>
+          <button type="button" class="btn btn-primary" onclick="saveLlmProviders()">Save LLM Providers</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID &amp; Label</th><th>Type</th><th>Endpoint &amp; Extra JSON</th><th>Model &amp; Auth Header</th><th>API Key (Write-Only → llm_secrets/)</th><th>Test / Remove</th></tr></thead>
+          <tbody id="llm-tbody">{llm_rows_html}</tbody>
         </table>
       </div>
     </section>
@@ -3705,6 +3865,112 @@ def render_settings_page(data: dict) -> str:
         showToast('JSON parse/save error: ' + err.message, 6000);
       }
     }
+
+    function addLlmProviderRow() {
+      const tb = document.getElementById('llm-tbody');
+      const tr = document.createElement('tr');
+      tr.className = 'dyn-row llm-row';
+      tr.innerHTML =
+        '<td><input class="input-sm llm-id" style="width:92px" placeholder="custom_llm">' +
+        '<input class="input-sm llm-label" style="width:100%;min-width:140px;margin-top:4px" placeholder="Custom OpenAI-Compat LLM"></td>' +
+        '<td><select class="input-sm llm-kind"><option value="openai_compat" selected>OpenAI / Online</option><option value="ollama">Local Ollama</option></select>' +
+        '<div style="margin-top:4px"><label class="muted" style="font-size:11px"><input type="checkbox" class="llm-enabled" checked> Enabled</label></div></td>' +
+        '<td><input class="input-sm llm-endpoint" style="width:100%;min-width:210px" placeholder="https://api.example.com/v1/chat/completions">' +
+        '<input class="input-sm llm-extra" style="width:100%;min-width:210px;margin-top:4px;font-family:monospace;font-size:11px" value="{}" placeholder="{}"></td>' +
+        '<td><input class="input-sm llm-model" style="width:140px" placeholder="model-name">' +
+        '<div style="display:flex;gap:4px;margin-top:4px">' +
+        '<input class="input-sm llm-authhdr" style="width:110px" value="Authorization" placeholder="Authorization">' +
+        '<input class="input-sm llm-authpfx" style="width:68px" value="Bearer " placeholder="Bearer ">' +
+        '</div></td>' +
+        '<td><input type="hidden" class="llm-secfile" value=""><input type="hidden" class="llm-envvar" value="">' +
+        '<input type="password" autocomplete="new-password" class="input-sm llm-apikey" style="width:100%;min-width:170px" placeholder="Paste API key (saved to llm_secrets/)"></td>' +
+        '<td><div class="action-btns">' +
+        '<button type="button" class="btn-xs btn-coin" onclick="testLlmProviderRow(this)">Test</button>' +
+        '<button type="button" class="btn-xs btn-copy" onclick="this.closest(\'tr\').remove()">Remove</button>' +
+        '</div><div class="muted llm-test-out" style="font-size:11px;margin-top:4px"></div></td>';
+      tb.appendChild(tr);
+    }
+
+    function _collectLlmProvidersPayload() {
+      const providers = Array.from(document.querySelectorAll('#llm-tbody tr.llm-row')).map(tr => {
+        const extraTxt = (tr.querySelector('.llm-extra')?.value || '{}').trim();
+        let extraObj = {};
+        if (extraTxt) extraObj = JSON.parse(extraTxt);
+        const keyInp = tr.querySelector('.llm-apikey');
+        return {
+          id: tr.querySelector('.llm-id').value.trim().toLowerCase(),
+          label: tr.querySelector('.llm-label').value.trim(),
+          kind: tr.querySelector('.llm-kind').value,
+          enabled: Boolean(tr.querySelector('.llm-enabled')?.checked),
+          endpoint: tr.querySelector('.llm-endpoint').value.trim(),
+          model: tr.querySelector('.llm-model').value.trim(),
+          auth_header: tr.querySelector('.llm-authhdr').value.trim(),
+          auth_prefix: tr.querySelector('.llm-authpfx').value,
+          secret_file: tr.querySelector('.llm-secfile')?.value.trim() || '',
+          env_var: tr.querySelector('.llm-envvar')?.value.trim() || '',
+          extra_body: extraObj,
+          api_key: keyInp ? keyInp.value.trim() : '',
+        };
+      }).filter(p => p.id);
+      const defEl = document.getElementById('llm-default-provider');
+      return {
+        default_provider: defEl ? defEl.value : 'ollama',
+        providers,
+      };
+    }
+
+    async function saveLlmProviders(silent = false) {
+      try {
+        const payload = _collectLlmProvidersPayload();
+        const res = await fetch('/api/llm-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Failed to save LLM config');
+        localStorage.removeItem('pa_llm_choice');
+        if (!silent) {
+          showToast('Saved LLM providers & secrets safely to llm_secrets/. Reloading...');
+          setTimeout(() => window.location.reload(), 500);
+        }
+        return true;
+      } catch (err) {
+        showToast('LLM save error: ' + err.message, 6000);
+        return false;
+      }
+    }
+
+    async function testLlmProviderRow(btn) {
+      const tr = btn.closest('tr.llm-row');
+      const pid = tr?.querySelector('.llm-id')?.value.trim().toLowerCase();
+      const model = tr?.querySelector('.llm-model')?.value.trim() || '';
+      const outEl = tr?.querySelector('.llm-test-out');
+      if (!pid) return;
+      btn.disabled = true;
+      const orig = btn.textContent;
+      btn.textContent = 'Testing...';
+      if (outEl) outEl.textContent = 'Saving & testing...';
+      try {
+        const savedOk = await saveLlmProviders(true);
+        if (!savedOk) throw new Error('Save failed before test');
+        const res = await fetch('/api/llm-config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'test', provider: pid, model: model || null }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Connection failed');
+        if (outEl) outEl.innerHTML = '<span class="pos">OK (' + out.latency_ms + 'ms): ' + _escHtml(out.reply || out.model) + '</span>';
+        showToast(pid + ' connected (' + out.latency_ms + 'ms)');
+      } catch (err) {
+        if (outEl) outEl.innerHTML = '<span class="neg">' + _escHtml(err.message) + '</span>';
+        showToast('Test failed: ' + err.message, 6000);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
     """
     return _render_shell("Profile & Goals Setup", "settings", ref_date, body, extra_js=extra_js)
 
@@ -3715,6 +3981,7 @@ def render_opportunities_page(data: dict) -> str:
     ref_date = opp.get("ref_date") or data["summary"]["ref_date"]
     items = opp.get("items") or []
     verif_map = (data.get("stocks") or {}).get("verifications") or {}
+    wl_llm_opts = _render_llm_selector_options(data.get("llm"))
 
     rows_html: list[str] = []
     for r in items:
@@ -3794,7 +4061,14 @@ def render_opportunities_page(data: dict) -> str:
         <h1 class="page-title">6. Watchlist &amp; Investment Opportunities</h1>
         <p class="page-sub">Screen candidate stocks using the 3-axis IPS engine, concentration cap (&le; 8% net worth), and margin of safety vs. target buy price.</p>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px">
+          <span>LLM:</span>
+          <select id="wl-llm-select" class="input-sm" onchange="localStorage.setItem('pa_llm_choice', this.value)">
+            {wl_llm_opts}
+          </select>
+        </label>
+        <a href="/settings#llm-providers" class="btn btn-outline">Configure LLMs ↗</a>
         <button type="button" class="btn btn-primary" onclick="refreshWatchlist(this)">Refresh Watchlist Metrics</button>
       </div>
     </div>
@@ -3891,12 +4165,17 @@ def render_opportunities_page(data: dict) -> str:
     }
 
     async function verifyWatchlistSym(symbol, btn) {
+      const llmSel = document.getElementById('wl-llm-select');
+      const rawChoice = llmSel ? String(llmSel.value || '') : '';
+      const parts = rawChoice.split('::');
+      const provider = parts[0] || '';
+      const model = parts.slice(1).join('::') || '';
       if (btn) { btn.disabled = true; btn.textContent = 'Running...'; }
       try {
         const res = await fetch('/api/verify-exit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ symbol, force: true }),
+          body: JSON.stringify({ symbol, force: true, provider: provider || null, model: model || null }),
         });
         const out = await res.json();
         if (!res.ok || !out.ok) throw new Error(out.error || 'AI Audit failed');

@@ -14,11 +14,14 @@ from urllib.parse import parse_qs, urlparse
 from src.web.service import (
     CSV_TEMPLATES,
     AdvisorConfig,
+    get_llm_settings,
     load_portfolio_dashboard,
     record_portfolio_decision,
     refresh_watchlist_metrics,
     save_inbox_upload,
+    save_llm_settings,
     save_user_config,
+    test_llm_settings,
     update_watchlist,
     verify_pre_exit_symbol,
 )
@@ -153,6 +156,10 @@ def make_handler(cfg: AdvisorConfig):
                     self.wfile.write(raw)
                     return
 
+                if path == "/api/llm-config":
+                    self._send_json(200, get_llm_settings(cfg, check_ollama=True))
+                    return
+
                 data = load_portfolio_dashboard(cfg, refresh_live=False, write_reports=False)
                 if path == "/":
                     self._send_html(200, render_overview_page(data))
@@ -240,7 +247,27 @@ def make_handler(cfg: AdvisorConfig):
                     sym = str(req_json.get("symbol") or "").strip().upper()
                     force = bool(req_json.get("force", False))
                     model = req_json.get("model")
-                    res = verify_pre_exit_symbol(cfg, sym, force=force, model=model)
+                    provider = req_json.get("provider")
+                    res = verify_pre_exit_symbol(cfg, sym, force=force, model=model, provider=provider)
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/llm-config":
+                try:
+                    req_json = json.loads(body.decode("utf-8") or "{}")
+                    act = str(req_json.get("action") or "save").strip().lower()
+                    if act == "test":
+                        res = test_llm_settings(
+                            cfg,
+                            provider=str(req_json.get("provider") or ""),
+                            model=req_json.get("model"),
+                        )
+                    else:
+                        res = save_llm_settings(cfg, req_json)
                     self._send_json(200, res)
                 except ValueError as exc:
                     self._send_json(400, {"ok": False, "error": str(exc)})

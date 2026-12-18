@@ -13,10 +13,13 @@ import pandas as pd
 from src.analytics.ai_verifier import (
     enrich_verifications_with_freshness,
     latest_decisions_by_symbol,
+    list_llm_providers,
     load_decision_history,
     load_verification_cache,
     record_decision_action,
-    run_ollama_pre_exit_verify,
+    run_pre_exit_verify,
+    save_llm_config,
+    test_llm_provider_connection,
 )
 from src.analytics.history_store import (
     evaluate_decision_outcomes,
@@ -84,6 +87,8 @@ class AdvisorConfig:
     sector_kpis_cache_path: str = "data/cache/sector_kpis.json"
     history_db_path: str = "data/cache/portfolio_history.db"
     watchlist_path: str = "config/watchlist.json"
+    llm_config_path: str = "config/llm_providers.json"
+    llm_secrets_dir: str = "llm_secrets"
     reports_dir: str = "reports"
 
 
@@ -420,6 +425,11 @@ def load_portfolio_dashboard(
         "inbox_files": list_inbox_files(cfg.inbox_dir),
         "refresh_stats": refresh_stats,
         "config": {"profile": profile, "other_assets": other_assets},
+        "llm": list_llm_providers(
+            config_path=cfg.llm_config_path,
+            secrets_dir=cfg.llm_secrets_dir,
+            check_ollama=True,
+        ),
     }
 
 
@@ -696,13 +706,44 @@ def save_user_config(
     return {"ok": True}
 
 
+def get_llm_settings(cfg: AdvisorConfig, check_ollama: bool = True) -> dict:
+    """Return UI-safe LLM providers and readiness status (never raw secrets)."""
+    return list_llm_providers(
+        config_path=cfg.llm_config_path,
+        secrets_dir=cfg.llm_secrets_dir,
+        check_ollama=check_ollama,
+    )
+
+
+def save_llm_settings(cfg: AdvisorConfig, payload: dict) -> dict:
+    """Persist LLM provider configs and any submitted API keys into `llm_secrets/`."""
+    with _REFRESH_LOCK:
+        res = save_llm_config(
+            payload,
+            config_path=cfg.llm_config_path,
+            secrets_dir=cfg.llm_secrets_dir,
+        )
+    return {"ok": True, **res}
+
+
+def test_llm_settings(cfg: AdvisorConfig, provider: str, model: str | None = None) -> dict:
+    """Test connectivity/auth for a configured LLM provider without modifying caches."""
+    return test_llm_provider_connection(
+        provider_id=provider,
+        model=model,
+        llm_config_path=cfg.llm_config_path,
+        secrets_dir=cfg.llm_secrets_dir,
+    )
+
+
 def verify_pre_exit_symbol(
     cfg: AdvisorConfig,
     symbol: str,
     force: bool = False,
     model: str | None = None,
+    provider: str | None = None,
 ) -> dict:
-    """Run (or fetch cached) IPS [1.3.D] Pre-Exit AI verification via Ollama + Screener/NSE tools."""
+    """Run (or fetch cached) IPS [1.3.D] Pre-Exit AI verification via selected Online/Ollama LLM + Screener/NSE tools."""
     sym = str(symbol or "").strip().upper()
     if not sym:
         raise ValueError("Missing equity symbol.")
@@ -725,11 +766,14 @@ def verify_pre_exit_symbol(
         "signals_summary": prompt_entry["sig_sum"] if prompt_entry else "",
         "fundamentals": fundamentals,
     }
-    return run_ollama_pre_exit_verify(
+    return run_pre_exit_verify(
         symbol=sym,
         prompt=prompt,
         stock_context=context,
+        provider_id=provider,
         model=model,
+        llm_config_path=cfg.llm_config_path,
+        secrets_dir=cfg.llm_secrets_dir,
         cache_path=cfg.verifications_cache_path,
         force=force,
     )

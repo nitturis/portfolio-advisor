@@ -5,8 +5,13 @@ import unittest
 
 from src.analytics.ai_verifier import (
     compute_verification_freshness,
+    list_llm_providers,
+    load_llm_config,
     parse_screener_quarters_html,
+    resolve_llm_secret,
     run_ollama_pre_exit_verify,
+    run_openai_compat_pre_exit_verify,
+    save_llm_config,
 )
 
 
@@ -213,6 +218,112 @@ class AiVerifierTests(unittest.TestCase):
             loaded = load_decision_history(hist_path)
             self.assertEqual(len(loaded), 1)
             self.assertEqual(loaded[0]["symbol"], "WEAKCO")
+
+    def test_openai_compat_gnani_tool_calling_and_secret_management(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            secrets_dir = os.path.join(tmp, "llm_secrets")
+            cfg_path = os.path.join(tmp, "llm_providers.json")
+            os.makedirs(secrets_dir, exist_ok=True)
+            with open(os.path.join(secrets_dir, "gnani"), "w", encoding="utf-8") as f:
+                f.write("test_gnani_secret_value_987654321\n")
+
+            listed = list_llm_providers(config_path=cfg_path, secrets_dir=secrets_dir, check_ollama=False)
+            self.assertEqual(listed["default_provider"], "gnani")
+            gnani = next(p for p in listed["providers"] if p["id"] == "gnani")
+            self.assertTrue(gnani["ready"])
+            self.assertTrue(gnani["has_key"])
+            self.assertNotIn("test_gnani_secret_value_987654321", gnani["key_hint"])
+            self.assertEqual(gnani["auth_header"], "X-API-Key-ID")
+            self.assertEqual(gnani["extra_body"], {"reasoning_effort": "none"})
+            self.assertEqual(resolve_llm_secret(gnani, secrets_dir=secrets_dir), "test_gnani_secret_value_987654321")
+
+            # Save a second provider with a secret via save_llm_config and verify key never leaks in config JSON
+            saved = save_llm_config(
+                {
+                    "default_provider": "openai",
+                    "providers": [
+                        gnani,
+                        {
+                            "id": "openai",
+                            "label": "OpenAI",
+                            "kind": "openai_compat",
+                            "endpoint": "https://api.openai.com/v1/chat/completions",
+                            "model": "gpt-4o-mini",
+                            "auth_header": "Authorization",
+                            "auth_prefix": "Bearer ",
+                            "api_key": "sk-test-openai-1234567890",
+                        },
+                    ],
+                },
+                config_path=cfg_path,
+                secrets_dir=secrets_dir,
+            )
+            self.assertEqual(saved["default_provider"], "openai")
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                raw_cfg_txt = f.read()
+            self.assertNotIn("sk-test-openai-1234567890", raw_cfg_txt)
+            self.assertTrue(os.path.isfile(os.path.join(secrets_dir, "openai")))
+
+            # Verify OpenAI-compat tool-calling loop with custom X-API-Key-ID header and reasoning_effort
+            turns = {"n": 0}
+            seen_headers: dict = {}
+
+            def fake_openai_post(_url: str, hdrs: dict, payload: dict) -> dict:
+                turns["n"] += 1
+                seen_headers.update(hdrs)
+                self.assertEqual(payload.get("reasoning_effort"), "none")
+                if turns["n"] == 1:
+                    return {
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": "tc_1",
+                                    "type": "function",
+                                    "function": {"name": "get_screener_quarterly_results", "arguments": '{"symbol": "INFY"}'},
+                                }],
+                            }
+                        }]
+                    }
+                tool_msgs = [m for m in payload["messages"] if m.get("role") == "tool"]
+                self.assertEqual(len(tool_msgs), 1)
+                self.assertEqual(tool_msgs[0]["tool_call_id"], "tc_1")
+                return {
+                    "choices": [{
+                        "message": {
+                            "role": "assistant",
+                            "content": "Classification: TEMPORARY CYCLE. Final Decision: HOLD & MONITOR.",
+                        }
+                    }]
+                }
+
+            res = run_openai_compat_pre_exit_verify(
+                "INFY",
+                "Check cycle vs structural deterioration",
+                {"action_summary": "HOLD CORE"},
+                endpoint="https://api.vachana.ai/v1/chat/completions",
+                api_key=resolve_llm_secret(gnani, secrets_dir=secrets_dir),
+                model="evon-v3.5",
+                provider_id="gnani",
+                auth_header="X-API-Key-ID",
+                auth_prefix="",
+                extra_body={"reasoning_effort": "none"},
+                cache_path=os.path.join(tmp, "verif.json"),
+                force=True,
+                quarters_fetcher=lambda s: {"symbol": s, "quarters_by_period": [{"period": "Sep 2026", "Sales": "40000"}]},
+                announcements_fetcher=lambda s: [{"date": "10-Dec-2026", "subject": "Press Release"}],
+                chat_poster=fake_openai_post,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["engine"], "gnani:evon-v3.5")
+            self.assertEqual(seen_headers.get("X-API-Key-ID"), "test_gnani_secret_value_987654321")
+            self.assertEqual(res["tools_used"], ["get_screener_quarterly_results"])
+            self.assertIn("HOLD & MONITOR", res["answer"])
+
+            # Verify load_llm_config respects persisted default_provider
+            reloaded = load_llm_config(config_path=cfg_path, secrets_dir=secrets_dir)
+            self.assertEqual(reloaded["default_provider"], "openai")
 
 
 if __name__ == "__main__":
