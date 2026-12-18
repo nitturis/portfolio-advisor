@@ -256,6 +256,9 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("id=\"mf-study-2\"", page3)
         self.assertIn("id=\"mf-empty-row\"", page3)
         self.assertIn("resetMfFilters()", page3)
+        self.assertIn("C.1 Goal-by-Goal Monthly SIP Deployment", page3)
+        self.assertIn("C.2 Consolidated New Monthly Buy Schedule", page3)
+        self.assertIn("C.3 Existing Stock &amp; Mutual Fund SIP Audit", page3)
         self.assertLess(page3.index('id="mf-consolidated"'), page3.index('data-mfact="ALL"'))
         self.assertGreaterEqual(page3.count("Status &amp; Execute"), 5)
         self.assertLess(

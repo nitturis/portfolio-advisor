@@ -1474,6 +1474,306 @@ def build_tax_playbook(profile: dict) -> tuple[str, list[tuple[str, str]]]:
     return heading, rules
 
 
+def _build_sip_deployment_plan(
+    allocations_raw: list[dict],
+    consolidated_mfs: list[dict],
+    holdings: pd.DataFrame,
+    ref_date: date,
+    surplus: float,
+    ledger_stats: dict | None = None,
+    stocks_data: dict | None = None,
+    etf_liquidity: dict[str, dict] | None = None,
+    price_map: dict[str, float] | None = None,
+) -> tuple[list[dict], dict]:
+    """Build concrete Goal SIP allocations, existing Stock/MF SIP audit, and current-price order schedule."""
+    px_map: dict[str, float] = {str(k).upper(): float(v) for k, v in (price_map or {}).items() if v}
+    liq_map = etf_liquidity or {}
+    for sym_l, liq in liq_map.items():
+        if liq and liq.get("ltp"):
+            px_map.setdefault(str(sym_l).upper(), float(liq["ltp"]))
+    if holdings is not None and not holdings.empty:
+        for _, hr in holdings.iterrows():
+            s_k = str(hr.get("symbol") or "").strip().upper()
+            px_v = float(hr.get("current_price") or 0.0)
+            if s_k and px_v > 0:
+                px_map.setdefault(s_k, px_v)
+
+    # 1. Select best existing Direct MFs & Core ETFs (excluding UNDERPERFORMER/STOP/Regular)
+    dir_mfs = [m for m in consolidated_mfs if m.get("plan_type") == "Direct"]
+    usable_eq_mfs = sorted(
+        [
+            m for m in dir_mfs
+            if m.get("asset_class") in ("Equity MF", "Hybrid MF")
+            and m.get("final_kind") in ("BUY", "HOLD")
+            and "SMALL" not in m["name"].upper()
+        ],
+        key=lambda m: (0 if m.get("final_kind") == "BUY" else 1, -int(m.get("quant_score") or 0), -float(m.get("value") or 0)),
+    )
+    usable_multicap_mfs = [
+        m for m in usable_eq_mfs
+        if any(k in m["name"].upper() for k in ("MULTICAP", "MULTI CAP", "LARGE", "NIFTY", "FLEXI"))
+    ] or usable_eq_mfs
+    usable_debt_mfs = sorted(
+        [
+            m for m in dir_mfs
+            if m.get("asset_class") == "Debt MF" and m.get("final_kind") in ("BUY", "HOLD")
+        ],
+        key=lambda m: (0 if m.get("final_kind") == "BUY" else 1, -int(m.get("quant_score") or 0)),
+    )
+
+    def _pick_mf(cands: list[dict], fallback_name: str, skip_name: str = "") -> dict:
+        for m in cands:
+            if m["name"] != skip_name:
+                return {
+                    "instrument": m["name"],
+                    "kind": "Direct MF",
+                    "broker": "Zerodha Coin",
+                    "price_label": "NAV",
+                    "price": round(float(m.get("cur_nav") or 0.0), 3),
+                    "status_note": m.get("final_call") or "Direct Plan",
+                }
+        return {
+            "instrument": fallback_name,
+            "kind": "Direct MF",
+            "broker": "Zerodha Coin",
+            "price_label": "NAV",
+            "price": 0.0,
+            "status_note": "Recommended Direct Fund",
+        }
+
+    def _pick_etf(sym: str, fallback_ltp: float = 0.0, note: str = "Liquid Core ETF") -> dict:
+        ltp = float(px_map.get(sym) or fallback_ltp or 0.0)
+        inav = (liq_map.get(sym) or {}).get("inav")
+        return {
+            "instrument": sym,
+            "kind": "Core ETF",
+            "broker": "Zerodha Kite",
+            "price_label": "LTP",
+            "price": round(ltp, 2),
+            "inav": round(float(inav), 2) if inav else None,
+            "status_note": note,
+        }
+
+    core_eq_1 = _pick_mf(usable_eq_mfs, "Parag Parikh Flexi Cap Fund - Direct Plan")
+    core_eq_2 = _pick_mf(usable_multicap_mfs, "SBI Multicap Fund - Direct Plan", skip_name=core_eq_1["instrument"])
+    debt_1 = _pick_mf(usable_debt_mfs, "HDFC Corporate Bond Fund - Direct Plan")
+    nifty_etf = _pick_etf("NIFTYBEES", note="Nifty 50 Core ETF (Limit near iNAV)")
+    mid_etf = _pick_etf("MID150BEES", note="Nifty Midcap 150 ETF (Limit near iNAV)")
+
+    # 2. Compute concrete goal SIP legs with current-date NAV/LTP & monthly qty
+    allocations: list[dict] = []
+    agg_map: dict[tuple[str, str, str], dict] = {}
+    for row in allocations_raw:
+        g = row["goal"]
+        yrs = float(row["yrs"])
+        alloc_amt = float(row["alloc_sip"])
+        req_amt = float(row["req_sip"])
+
+        if yrs <= 2.0:
+            weights = [(1.0, debt_1)]
+        elif yrs <= 6.0:
+            weights = [(0.65, core_eq_1), (0.35, debt_1)]
+        elif yrs <= 9.0:
+            second = core_eq_2 if core_eq_2["instrument"] != core_eq_1["instrument"] else nifty_etf
+            weights = [(0.55, core_eq_1), (0.30, second), (0.15, debt_1)]
+        else:
+            eq2 = mid_etf if mid_etf["price"] > 0 else core_eq_2
+            eq1 = nifty_etf if (nifty_etf["price"] > 0 and yrs >= 12.0) else core_eq_1
+            if eq1["instrument"] == core_eq_1["instrument"]:
+                weights = [(0.50, core_eq_1), (0.45, eq2), (0.05, debt_1)]
+            else:
+                weights = [(0.35, core_eq_1), (0.35, eq1), (0.25, eq2), (0.05, debt_1)]
+
+        legs: list[dict] = []
+        base_budget = alloc_amt if alloc_amt > 0 else req_amt
+        rem_amt = base_budget
+        for idx, (w_pct, inst) in enumerate(weights):
+            amt = round(rem_amt, 0) if idx == len(weights) - 1 else round(base_budget * w_pct / 100.0) * 100.0
+            rem_amt = max(0.0, rem_amt - amt)
+            px = float(inst.get("price") or 0.0)
+            if inst["kind"] == "Core ETF" and px > 0:
+                est_qty = float(max(1, int(round(amt / px)))) if amt >= px * 0.5 else 0.0
+                qty_unit = "sh/mo"
+            elif px > 0:
+                est_qty = round(amt / px, 2)
+                qty_unit = "u/mo"
+            else:
+                est_qty = 0.0
+                qty_unit = ""
+            leg = {
+                "instrument": inst["instrument"],
+                "kind": inst["kind"],
+                "broker": inst["broker"],
+                "pct": int(round(w_pct * 100)),
+                "amount": amt,
+                "price_label": inst["price_label"],
+                "price": px,
+                "units_per_mo": est_qty,
+                "qty_unit": qty_unit,
+                "status_note": inst["status_note"],
+            }
+            legs.append(leg)
+            if alloc_amt > 0 and amt > 0:
+                akey = (inst["instrument"], inst["kind"], inst["broker"])
+                if akey not in agg_map:
+                    agg_map[akey] = {
+                        "instrument": inst["instrument"],
+                        "kind": inst["kind"],
+                        "broker": inst["broker"],
+                        "price_label": inst["price_label"],
+                        "price": px,
+                        "total_amt": 0.0,
+                        "goals": [],
+                    }
+                agg_map[akey]["total_amt"] += amt
+                agg_map[akey]["goals"].append(f"{g['label']} ({int(round(w_pct * 100))}%)")
+
+        auto_pref = " + ".join(f"{l['instrument']} ({l['pct']}%)" for l in legs)
+        user_pref = str(g.get("preferred_fund") or "").strip()
+        allocations.append({
+            "label": g["label"],
+            "target_year": g.get("target_year"),
+            "yrs": yrs,
+            "status": row["status"],
+            "alloc_sip": alloc_amt,
+            "req_sip": req_amt,
+            "mix_label": row["mix_label"],
+            "preferred_fund": user_pref or auto_pref or row["mix_label"],
+            "sip_legs": legs,
+        })
+
+    new_sip_schedule: list[dict] = []
+    for item in agg_map.values():
+        px = item["price"]
+        amt = round(item["total_amt"], 0)
+        if item["kind"] == "Core ETF" and px > 0:
+            qty = float(max(1, int(round(amt / px))))
+            qty_unit = "shares/mo"
+        elif px > 0:
+            qty = round(amt / px, 2)
+            qty_unit = "units/mo"
+        else:
+            qty = 0.0
+            qty_unit = ""
+        new_sip_schedule.append({
+            **item,
+            "total_amt": amt,
+            "est_qty": qty,
+            "qty_unit": qty_unit,
+            "goals_str": " · ".join(item["goals"]),
+        })
+    new_sip_schedule.sort(key=lambda x: -x["total_amt"])
+
+    # 3. Audit Existing Stock SIPs (from Ledger) & Existing MF SIPs
+    per_sym_ledger = (ledger_stats or {}).get("per_symbol") or {}
+    stock_row_map: dict[str, dict] = {}
+    for grp_k in ("loss_tails", "micro_gains", "core_positions"):
+        for r in ((stocks_data or {}).get(grp_k) or []):
+            stock_row_map[str(r.get("symbol") or "").upper()] = r
+
+    existing_stock_sips: list[dict] = []
+    freed_stock_sip_amt = 0.0
+    continue_stock_sip_amt = 0.0
+    seen_stock_syms: set[str] = set()
+    for sym_k, info in sorted(per_sym_ledger.items()):
+        if not info.get("is_sip_active"):
+            continue
+        sym_u = str(sym_k).upper()
+        seen_stock_syms.add(sym_u)
+        sr = stock_row_map.get(sym_u) or {}
+        ltp = float(sr.get("ltp") or px_map.get(sym_u) or 0.0)
+        est_mo = float(info.get("monthly_sip_est") or 0.0)
+        if est_mo <= 0 and ltp > 0 and info.get("last_buy_qty"):
+            est_mo = round(ltp * float(info["last_buy_qty"]), 0)
+        est_sh = max(1, int(round(est_mo / ltp))) if (est_mo > 0 and ltp > 0) else int(info.get("last_buy_qty") or 0)
+        sip_kind = str(sr.get("sip_kind") or ("STOP" if str(sr.get("action_kind") or "") == "SELL" else "PAUSE"))
+        sip_call = str(sr.get("sip_call") or f"SIP: {sip_kind}")
+        sip_reason = str(sr.get("sip_reason") or "ICICI ledger monthly buy cadence.")
+        if sip_kind == "CONTINUE":
+            continue_stock_sip_amt += est_mo
+        else:
+            freed_stock_sip_amt += est_mo
+        existing_stock_sips.append({
+            "symbol": sym_u,
+            "company_name": str(sr.get("company_name") or info.get("company_name") or sym_u),
+            "broker": str(sr.get("b_short") or "Self (ICICI)"),
+            "ltp": round(ltp, 2),
+            "est_monthly_rs": round(est_mo, 0),
+            "est_monthly_qty": est_sh,
+            "buy_months_1y": int(info.get("buy_months_1y") or 0),
+            "last_buy": str(info.get("last_buy") or ""),
+            "sip_kind": sip_kind,
+            "sip_call": sip_call,
+            "sip_reason": sip_reason,
+            "verdict": str((sr.get("signal") or {}).get("verdict") or sr.get("action_kind") or ""),
+        })
+
+    # Also include any non-ledger holdings explicitly marked CONTINUE SIP if held in ETF/Equity
+    for sym_u, sr in stock_row_map.items():
+        if sym_u in seen_stock_syms:
+            continue
+        if sr.get("sip_kind") == "CONTINUE" and float(sr.get("val") or 0.0) >= 25000:
+            ltp = float(sr.get("ltp") or px_map.get(sym_u) or 0.0)
+            existing_stock_sips.append({
+                "symbol": sym_u,
+                "company_name": str(sr.get("company_name") or sym_u),
+                "broker": str(sr.get("b_short") or sr.get("broker") or ""),
+                "ltp": round(ltp, 2),
+                "est_monthly_rs": 0.0,
+                "est_monthly_qty": max(1, int(round(5000.0 / ltp))) if ltp > 0 else 0,
+                "buy_months_1y": 0,
+                "last_buy": "-",
+                "sip_kind": "CONTINUE",
+                "sip_call": str(sr.get("sip_call") or "SIP: CONTINUE"),
+                "sip_reason": str(sr.get("sip_reason") or "Core compounder/ETF eligible for continued SIP."),
+                "verdict": str((sr.get("signal") or {}).get("verdict") or ""),
+            })
+
+    sip_rank = {"STOP": 0, "PAUSE": 1, "CONTINUE": 2}
+    existing_stock_sips.sort(key=lambda x: (sip_rank.get(x["sip_kind"], 9), -x["est_monthly_rs"], x["symbol"]))
+
+    existing_mf_sips: list[dict] = []
+    for m in consolidated_mfs:
+        fk = str(m.get("final_kind") or "HOLD")
+        nav = float(m.get("cur_nav") or 0.0)
+        if m.get("plan_type") == "Regular":
+            mf_sip_kind = "STOP"
+            mf_sip_call = "STOP REGULAR SIP → SWITCH DIRECT"
+        elif fk == "BUY":
+            mf_sip_kind = "CONTINUE"
+            mf_sip_call = "CONTINUE / TOP-UP SIP"
+        elif fk in ("SELL", "TRIM"):
+            mf_sip_kind = "STOP"
+            mf_sip_call = "STOP SIP → REPLACE DIRECT"
+        else:
+            mf_sip_kind = "HOLD"
+            mf_sip_call = "HOLD UNITS · PREFER CORE DIRECT"
+        existing_mf_sips.append({
+            "name": m["name"],
+            "broker": m["broker"],
+            "b_short": m.get("b_short", ""),
+            "plan_type": m["plan_type"],
+            "cur_nav": round(nav, 3),
+            "value": float(m.get("value") or 0.0),
+            "sip_kind": mf_sip_kind,
+            "sip_call": mf_sip_call,
+            "varsity_call": m.get("varsity_call", ""),
+            "reason": m.get("final_reason", ""),
+        })
+
+    sip_summary = {
+        "ref_date": str(ref_date),
+        "monthly_surplus": round(surplus, 0),
+        "freed_stock_sip_amt": round(freed_stock_sip_amt, 0),
+        "continue_stock_sip_amt": round(continue_stock_sip_amt, 0),
+        "effective_budget": round(surplus + freed_stock_sip_amt, 0),
+        "existing_stock_sips": existing_stock_sips,
+        "existing_mf_sips": existing_mf_sips,
+        "new_sip_schedule": new_sip_schedule,
+    }
+    return allocations, sip_summary
+
+
 def build_mutual_funds_data(
     holdings: pd.DataFrame,
     profile: dict,
@@ -1482,6 +1782,8 @@ def build_mutual_funds_data(
     ledger_stats: dict | None = None,
     etf_liquidity: dict[str, dict] | None = None,
     fds: pd.DataFrame | None = None,
+    stocks_data: dict | None = None,
+    price_map: dict[str, float] | None = None,
 ) -> dict:
     """Compute structured Mutual Funds switch plan, SIP allocation, Varsity audit, and tax playbook."""
     mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
@@ -1498,19 +1800,6 @@ def build_mutual_funds_data(
     tax_playbook_heading, tax_playbook = build_tax_playbook(profile)
 
     allocations_raw, total_req_sip, unallocated = _allocate_goal_sips(profile.get("goals", []), ref_date, surplus)
-    allocations = [
-        {
-            "label": row["goal"]["label"],
-            "target_year": row["goal"].get("target_year"),
-            "yrs": row["yrs"],
-            "status": row["status"],
-            "alloc_sip": row["alloc_sip"],
-            "req_sip": row["req_sip"],
-            "mix_label": row["mix_label"],
-            "preferred_fund": row["goal"].get("preferred_fund", row["mix_label"]),
-        }
-        for row in allocations_raw
-    ]
 
     varsity_rows: list[dict] = []
     if mf_analytics and not holdings.empty:
@@ -1807,6 +2096,18 @@ def build_mutual_funds_data(
         emergency_min=float(inv_tmp.get("min_emergency_buffer", 1000000) or 0),
     )
 
+    allocations, sip_plan = _build_sip_deployment_plan(
+        allocations_raw=allocations_raw,
+        consolidated_mfs=consolidated_mfs,
+        holdings=holdings,
+        ref_date=ref_date,
+        surplus=surplus,
+        ledger_stats=ledger_stats,
+        stocks_data=stocks_data,
+        etf_liquidity=etf_liquidity,
+        price_map=price_map,
+    )
+
     return {
         "ref_date": str(ref_date),
         "surplus": surplus,
@@ -1828,6 +2129,7 @@ def build_mutual_funds_data(
         "ledger_fy_stcg": mf_plan.get("ledger_fy_stcg", 0.0),
         "fy_label": mf_plan.get("fy_label", ""),
         "allocations": allocations,
+        "sip_plan": sip_plan,
         "total_req_sip": total_req_sip,
         "unallocated": unallocated,
         "varsity_rows": varsity_rows,
@@ -2208,7 +2510,7 @@ def build_summary_data(
                 "alloc_sip": row["alloc_sip"],
                 "req_sip": row["req_sip"],
                 "mix_label": row["mix_label"],
-                "preferred_fund": row["goal"].get("preferred_fund", row["mix_label"]),
+                "preferred_fund": row["goal"].get("preferred_fund") or row["mix_label"],
             }
             for row in allocations_raw
         ]

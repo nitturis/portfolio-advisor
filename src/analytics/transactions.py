@@ -35,6 +35,8 @@ def analyze_icici_equity_ledger(
     for code, grp in df.groupby("icici_code", sort=False):
         lots: list[dict] = []
         recent_buy_months: set[tuple[int, int]] = set()
+        recent_buy_amt = 0.0
+        last_buy_qty = 0.0
         first_buy: date | None = None
         last_buy: date | None = None
 
@@ -49,10 +51,12 @@ def analyze_icici_equity_ledger(
                 lots.append({"qty": qty, "price": price, "date": tx_dt})
                 if first_buy is None or tx_dt < first_buy:
                     first_buy = tx_dt
-                if last_buy is None or tx_dt > last_buy:
+                if last_buy is None or tx_dt >= last_buy:
                     last_buy = tx_dt
+                    last_buy_qty = qty
                 if tx_dt >= recent_cutoff:
                     recent_buy_months.add((tx_dt.year, tx_dt.month))
+                    recent_buy_amt += qty * price
             elif act == "sell":
                 rem = qty
                 in_cur_fy = fy_start <= tx_dt <= fy_end
@@ -91,6 +95,9 @@ def analyze_icici_equity_ledger(
             "last_buy": last_buy.isoformat() if last_buy else "",
             "buy_months_1y": len(recent_buy_months),
             "is_sip_active": len(recent_buy_months) >= 3,
+            "recent_buy_amt": round(recent_buy_amt, 0),
+            "monthly_sip_est": round(recent_buy_amt / max(1, len(recent_buy_months)), 0) if len(recent_buy_months) >= 3 else 0.0,
+            "last_buy_qty": int(round(last_buy_qty)),
             "brokerage_paid": float(grp["brokerage"].sum()),
             "charges_paid": float(grp["txn_charges"].sum() + grp["stamp_duty"].sum()),
             "lots": lots,
@@ -159,6 +166,9 @@ def analyze_icici_equity_ledger(
                 "last_buy": match["last_buy"],
                 "buy_months_1y": match["buy_months_1y"],
                 "is_sip_active": match["is_sip_active"],
+                "recent_buy_amt": match["recent_buy_amt"],
+                "monthly_sip_est": match["monthly_sip_est"],
+                "last_buy_qty": match["last_buy_qty"],
                 "brokerage_paid": match["brokerage_paid"],
                 "charges_paid": match["charges_paid"],
             }

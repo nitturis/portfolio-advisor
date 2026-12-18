@@ -1440,6 +1440,13 @@ const _COL_GLOSSARY = {
   "suggested sip": { s: "Recommended Monthly SIP", b: "Funded within your monthly surplus", m: "How much of your monthly surplus is assigned to this goal." },
   "required sip": { s: "Ideal Monthly SIP Needed for 100% Goal", b: "Compare with Suggested SIP", m: "Monthly SIP math says you need to hit the full future goal cost on time." },
   "target fund & coin action": { s: "Recommended Direct MF & SIP Button", b: "Automate on Zerodha Coin", m: "Direct plan scheme suited to this goal's timeline plus 1-click Coin action." },
+  "target funds / etfs, current price & est. qty/mo": { s: "Exact Monthly Funds/ETFs, Today's NAV/LTP & Units/Shares", b: "Zero commission Direct MFs + Liquid Core ETFs", m: "Splits Suggested SIP across concrete Direct MFs & Core ETFs using current-date NAV/LTP to show estimated units/shares per month." },
+  "instrument & broker": { s: "Stock / Mutual Fund / ETF & Broker Account", b: "Keep Equity Core in Direct Coin/Kite", m: "Exact holding name, asset type (Stock SIP vs Direct/Regular MF vs Core ETF), and execution platform." },
+  "goals served": { s: "Financial Goals Funded by This SIP", b: "Higher-priority goals fund first", m: "Lists which family/retirement goals receive each monthly installment." },
+  "current nav / ltp": { s: "Latest Mutual Fund NAV or Stock/ETF Price Today", b: "Used to compute Est. Qty / Month", m: "Most recent market NAV (MFs) or Last Traded Price (Stocks/ETFs) as of today's snapshot date." },
+  "est. qty / month": { s: "Estimated Monthly Units or Shares to Buy", b: "Target Amount / Current NAV or LTP", m: "Approximate mutual fund units (u/mo) or ETF shares (sh/mo) each monthly SIP buys at current prices." },
+  "est. monthly outlay": { s: "Current Monthly Spend / Held Value", b: "Redirect stopped/paused SIPs to C.1", m: "Estimated monthly rupee outflow based on ICICI ledger buy cadence (for Stock SIPs) or current value (for MFs)." },
+  "monthly action & rationale": { s: "Continue vs Pause vs Stop Monthly SIP", b: "Never average down weak/declining stocks", m: "Shows whether to keep adding monthly, pause during elevated P/E, or stop and reallocate into C.1 Direct MFs/ETFs." },
   "demat etf": { s: "Exchange-Traded Fund Held in Demat", b: "Traded live on NSE like a stock", m: "Passive index or gold/silver ETF held in your ICICI/Zerodha demat account (with broker code if different)." },
   "broker / account": { s: "Where Units Are Held (ICICI vs Zerodha & PAN)", b: "Tells which login/account to place orders in", m: "Shows ICICI Direct (Self PAN) vs Zerodha (Self/Spouse PAN) and unit count so you execute in the right broker." },
   "ltp": { s: "Last Traded Price (Market Price Now)", b: "Compare LTP against NSE iNAV before buying", m: "Current live price on NSE. Never place a Market order on thin ETFs." },
@@ -3423,18 +3430,129 @@ def render_mutual_funds_page(data: dict) -> str:
         )
     dir_rows = "".join(dir_rows_list) or '<tr><td colspan="6" class="muted">No Direct Plan MFs found.</td></tr>'
 
-    sip_rows = "".join(
-        f'<tr>'
-        f'<td><strong>{_e(r["label"])}</strong></td>'
-        f'<td>{_badge_for_action("HOLD" if "Funded" in r["status"] else "TRIM", r["status"])}</td>'
-        f'<td class="num"><strong>{_inr(r["alloc_sip"])}/mo</strong></td>'
-        f'<td class="num">{_inr(r["req_sip"])}/mo</td>'
-        f'<td>{_e(r["preferred_fund"])}'
-        f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
-        f'onclick="executeCoinAction({_e(json.dumps(r["preferred_fund"]))}, \'Start SIP {_inr(r["alloc_sip"])}/mo\')">Start SIP in Coin ↗</button></div></td>'
-        f'</tr>'
-        for r in mf["allocations"]
-    )
+    sip_plan = mf.get("sip_plan") or {}
+    ref_dt_lbl = str(mf.get("ref_date") or "")
+    sip_rows_list = []
+    for r in mf["allocations"]:
+        legs = r.get("sip_legs") or []
+        if legs:
+            leg_html_parts = []
+            for l in legs:
+                px_val = float(l.get("price") or 0.0)
+                px_s = f"{l['price_label']} Rs. {px_val:,.2f}" if px_val > 0 else "Check live NAV/LTP"
+                qty_val = float(l.get("units_per_mo") or 0.0)
+                qty_s = (
+                    f"~{int(round(qty_val))} {l['qty_unit']}"
+                    if l["kind"] == "Core ETF" and qty_val > 0
+                    else (f"~{qty_val:,.2f} {l['qty_unit']}" if qty_val > 0 else "")
+                )
+                if l["kind"] == "Core ETF" and px_val > 0 and qty_val > 0:
+                    act_b = _broker_action_buttons(
+                        "Zerodha", l["instrument"], "BUY", max(1, int(round(qty_val))), px_val,
+                        label=f"Kite BUY {max(1, int(round(qty_val)))} sh",
+                    )
+                else:
+                    act_b = (
+                        f'<button type="button" class="btn-xs btn-coin" '
+                        f'onclick="executeCoinAction({_e(json.dumps(l["instrument"]))}, \'Start SIP {_inr(l["amount"])}/mo\')">Coin SIP ↗</button>'
+                    )
+                leg_html_parts.append(
+                    f'<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0;border-bottom:1px dashed #e2e8f0;flex-wrap:wrap">'
+                    f'<div><strong>{_e(l["instrument"])}</strong> <span class="badge badge-neutral">{l["pct"]}% · {_inr(l["amount"])}/mo</span>'
+                    f'<div class="muted">{_e(l["kind"])} ({_e(l["broker"])}) · {_e(px_s)}{f" → <strong>{_e(qty_s)}</strong>" if qty_s else ""}</div></div>'
+                    f'<div>{act_b}</div>'
+                    f'</div>'
+                )
+            target_cell = "".join(leg_html_parts)
+        else:
+            pref_txt = str(r.get("preferred_fund") or r.get("mix_label") or "Direct Core Index / Debt")
+            target_cell = (
+                f'<strong>{_e(pref_txt)}</strong>'
+                f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
+                f'onclick="executeCoinAction({_e(json.dumps(pref_txt))}, \'Start SIP {_inr(r["alloc_sip"])}/mo\')">Start SIP in Coin ↗</button></div>'
+            )
+        sip_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(r["label"])}</strong><div class="muted">Target {r.get("target_year") or "-"} ({int(round(float(r.get("yrs") or 0)))}y · {_e(r.get("mix_label", ""))})</div></td>'
+            f'<td>{_badge_for_action("HOLD" if "Funded" in r["status"] else "TRIM", r["status"])}</td>'
+            f'<td class="num"><strong>{_inr(r["alloc_sip"])}/mo</strong></td>'
+            f'<td class="num">{_inr(r["req_sip"])}/mo</td>'
+            f'<td>{target_cell}</td>'
+            f'</tr>'
+        )
+    sip_rows = "".join(sip_rows_list) or '<tr><td colspan="5" class="muted">No financial goals configured in Profile &amp; Goals Setup.</td></tr>'
+
+    sched_rows_list = []
+    for sch in (sip_plan.get("new_sip_schedule") or []):
+        px_v = float(sch.get("price") or 0.0)
+        px_txt = f"{sch['price_label']} Rs. {px_v:,.2f}" if px_v > 0 else "Refresh NAV/LTP"
+        qty_v = float(sch.get("est_qty") or 0.0)
+        qty_txt = (
+            f"~{int(round(qty_v))} {sch['qty_unit']}"
+            if sch["kind"] == "Core ETF" and qty_v > 0
+            else (f"~{qty_v:,.2f} {sch['qty_unit']}" if qty_v > 0 else "-")
+        )
+        if sch["kind"] == "Core ETF" and px_v > 0 and qty_v > 0:
+            s_btn = _broker_action_buttons(
+                "Zerodha", sch["instrument"], "BUY", max(1, int(round(qty_v))), px_v,
+                label=f"Kite BUY {max(1, int(round(qty_v)))} sh/mo",
+            )
+        else:
+            s_btn = (
+                f'<button type="button" class="btn-xs btn-coin" '
+                f'onclick="executeCoinAction({_e(json.dumps(sch["instrument"]))}, \'Start Monthly SIP {_inr(sch["total_amt"])}/mo\')">Start SIP in Coin ↗</button>'
+            )
+        sched_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(sch["instrument"])}</strong><div class="muted">{_e(sch["kind"])} · {_e(sch["broker"])}</div></td>'
+            f'<td class="muted">{_e(sch.get("goals_str", ""))}</td>'
+            f'<td class="num">{_e(px_txt)}</td>'
+            f'<td class="num"><strong>{_inr(sch["total_amt"])}/mo</strong></td>'
+            f'<td class="num"><strong>{_e(qty_txt)}</strong></td>'
+            f'<td>{s_btn}</td>'
+            f'</tr>'
+        )
+    sched_rows_html = "".join(sched_rows_list) or '<tr><td colspan="6" class="muted">No active surplus SIP schedule computed.</td></tr>'
+
+    exist_sip_rows_list = []
+    for ss in (sip_plan.get("existing_stock_sips") or []):
+        sk = ss["sip_kind"]
+        badge_act = "INVEST" if sk == "CONTINUE" else ("HOLD" if sk == "PAUSE" else "SELL")
+        est_mo = float(ss.get("est_monthly_rs") or 0.0)
+        est_qty = int(ss.get("est_monthly_qty") or 0)
+        ltp_s = f"LTP Rs. {ss['ltp']:,.2f}" if ss.get("ltp") else "-"
+        outlay_s = (
+            f"~{_inr(est_mo)}/mo (~{est_qty} sh)"
+            if est_mo > 0 else (f"~{est_qty} sh/mo" if est_qty > 0 else "-")
+        )
+        cad_s = f"{ss['buy_months_1y']} buy-mo/1y · Last {ss['last_buy']}" if ss.get("buy_months_1y") else "Core / ETF Holding"
+        exist_sip_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(ss["symbol"])}</strong> <span class="badge badge-neutral">Stock SIP</span><div class="muted">{_e(ss["company_name"])} · {_e(ss["broker"])} · {_e(cad_s)}</div></td>'
+            f'<td class="num">{_e(ltp_s)}</td>'
+            f'<td class="num">{_e(outlay_s)}</td>'
+            f'<td>{_render_sip_badge(sk, ss["sip_call"], ss["sip_reason"])}'
+            f'<div class="muted">{_e(ss["sip_reason"])}</div></td>'
+            f'</tr>'
+        )
+    for ms in (sip_plan.get("existing_mf_sips") or []):
+        sk = ms["sip_kind"]
+        nav_s = f"NAV Rs. {ms['cur_nav']:,.2f}" if ms.get("cur_nav") else "-"
+        exist_sip_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(ms["name"])}</strong> {_render_broker_badge(ms["broker"], ms.get("b_short", ""))}<div class="muted">{_e(ms["plan_type"])} MF · Val {_inr(ms["value"])} · {_e(ms.get("varsity_call", ""))}</div></td>'
+            f'<td class="num">{_e(nav_s)}</td>'
+            f'<td class="num">{_inr(ms["value"])} held</td>'
+            f'<td>{_badge_for_action("INVEST" if sk == "CONTINUE" else ("HOLD" if sk == "HOLD" else "SELL"), ms["sip_call"])}'
+            f'<div class="muted" style="margin-top:4px">{_e(ms["reason"])}</div></td>'
+            f'</tr>'
+        )
+    exist_sip_rows_html = "".join(exist_sip_rows_list) or '<tr><td colspan="4" class="muted">No existing Stock or Mutual Fund SIPs detected.</td></tr>'
+    stock_sips_all = sip_plan.get("existing_stock_sips") or []
+    stop_pause_stock_cnt = sum(1 for x in stock_sips_all if x["sip_kind"] in ("STOP", "PAUSE"))
+    cont_stock_cnt = sum(1 for x in stock_sips_all if x["sip_kind"] == "CONTINUE")
+    cont_mf_cnt = sum(1 for x in (sip_plan.get("existing_mf_sips") or []) if x["sip_kind"] == "CONTINUE")
+    freed_sip_rs = float(sip_plan.get("freed_stock_sip_amt") or 0.0)
 
     varsity_rows = ""
     for m in mf["varsity_rows"]:
@@ -3782,16 +3900,40 @@ def render_mutual_funds_page(data: dict) -> str:
     <section id="mf-sips" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">C. Monthly SIP Deployment ({_inr(mf['surplus'])}/month → Direct MFs)</h2>
-          <p class="card-sub">Execution guideline: Automate monthly Direct SIPs on Zerodha Coin in goal-horizon priority below · Total required SIP: {_inr(mf['total_req_sip'])}/mo.</p>
+          <h2 class="card-title">C. Monthly SIP Deployment ({_inr(mf['surplus'])}/month → Direct MFs &amp; Core ETFs · As of {_e(ref_dt_lbl)})</h2>
+          <p class="card-sub">Execution guideline: Accounts for existing Stock SIPs (ICICI ledger), existing Direct/Regular MFs, and exact current-date ({_e(ref_dt_lbl)}) NAV / LTP quantities · Total required SIP: {_inr(mf['total_req_sip'])}/mo.</p>
         </div>
       </div>
-      <div class="table-wrap">
+      <section class="kpi-grid" style="margin-bottom:14px">
+        <div class="kpi-card"><div class="kpi-label">Monthly Surplus Budget</div><div class="kpi-val">{_inr(mf['surplus'])}/mo</div><div class="kpi-note">Total Goal Requirement: {_inr(mf['total_req_sip'])}/mo</div></div>
+        <div class="kpi-card"><div class="kpi-label">Freed From Stop/Pause SIPs</div><div class="kpi-val pos">+{_inr(freed_sip_rs)}/mo</div><div class="kpi-note">{stop_pause_stock_cnt} weak/paused Stock SIPs to redirect</div></div>
+        <div class="kpi-card"><div class="kpi-label">Active Continue Stock SIPs</div><div class="kpi-val">{cont_stock_cnt}</div><div class="kpi-note">Quality stocks/ETFs in uptrend</div></div>
+        <div class="kpi-card"><div class="kpi-label">Direct MF Core SIPs Ready</div><div class="kpi-val pos">{cont_mf_cnt}</div><div class="kpi-note">Zero trail commission on Zerodha Coin</div></div>
+      </section>
+      <h3 style="margin:4px 0 8px;font-size:14.5px">C.1 Goal-by-Goal Monthly SIP Deployment (Target Funds/ETFs, {_e(ref_dt_lbl)} Price &amp; Est. Qty/Mo)</h3>
+      <div class="table-wrap" style="margin-bottom:16px">
         <table>
-          <thead><tr><th>Goal</th><th>Status</th><th class="num">Suggested SIP</th><th class="num">Required SIP</th><th>Target Fund &amp; Coin Action</th></tr></thead>
+          <thead><tr><th>Goal</th><th>Status</th><th class="num">Suggested SIP</th><th class="num">Required SIP</th><th>Target Funds / ETFs, Current Price &amp; Est. Qty/Mo</th></tr></thead>
           <tbody>{sip_rows}</tbody>
         </table>
       </div>
+      <h3 style="margin:0 0 8px;font-size:14.5px">C.2 Consolidated New Monthly Buy Schedule (As of {_e(ref_dt_lbl)} Live NAV / LTP)</h3>
+      <div class="table-wrap" style="margin-bottom:16px">
+        <table>
+          <thead><tr><th>Instrument &amp; Broker</th><th>Goals Served</th><th class="num">Current NAV / LTP</th><th class="num">Target Amount</th><th class="num">Est. Qty / Month</th><th>Order &amp; Execute</th></tr></thead>
+          <tbody>{sched_rows_html}</tbody>
+        </table>
+      </div>
+      <details class="card" style="margin-bottom:0;background:#f8fafc">
+        <summary style="cursor:pointer;font-weight:700">C.3 Existing Stock &amp; Mutual Fund SIP Audit ({len(stock_sips_all)} Stock SIPs · {len(sip_plan.get('existing_mf_sips') or [])} MF Holdings) ▾</summary>
+        <p class="card-sub" style="margin:6px 0 10px">Shows which ongoing Stock &amp; Mutual Fund SIPs to <strong>Continue</strong> vs. <strong>Pause / Stop</strong> so freed monthly cash funds C.1 goals (such as closing the Retirement gap).</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Instrument &amp; Broker</th><th class="num">Current NAV / LTP</th><th class="num">Est. Monthly Outlay</th><th>Monthly Action &amp; Rationale</th></tr></thead>
+            <tbody>{exist_sip_rows_html}</tbody>
+          </table>
+        </div>
+      </details>
     </section>
 
     <section id="mf-passive-audit" class="card">

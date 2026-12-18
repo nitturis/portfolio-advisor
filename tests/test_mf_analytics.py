@@ -158,7 +158,21 @@ class MfAnalyticsTests(unittest.TestCase):
             {"broker": "ICICI Direct", "name": "NIPPON INDIA ETF GOLD BEES", "symbol": "GOLDBEES", "broker_symbol": "GOLDEX", "isin": "", "asset_class": "Gold & Silver", "plan_type": "N/A", "qty": 10.0, "avg_price": 90.0, "current_price": 100.0, "invested_value": 900.0, "current_value": 1000.0, "unrealized_pnl": 100.0},
             {"broker": "Zerodha", "name": "NEXT50IETF", "symbol": "NEXT50IETF", "broker_symbol": "NEXT50IETF", "isin": "", "asset_class": "Equity ETF / Index", "plan_type": "Equity", "qty": 50.0, "avg_price": 600.0, "current_price": 620.0, "invested_value": 30000.0, "current_value": 31000.0, "unrealized_pnl": 1000.0},
         ])
-        mf_data = build_mutual_funds_data(holdings, {"investor": {"monthly_surplus": 50000}, "goals": [], "broker_tax_buckets": {"ICICI Direct": "Self (Primary PAN)", "Zerodha": "Spouse (Wife PAN)"}}, date(2026, 12, 17), etf_liquidity={"NEXT50IETF": liq})
+        mf_data = build_mutual_funds_data(
+            holdings,
+            {
+                "investor": {"monthly_surplus": 50000},
+                "goals": [{"id": "g1", "label": "Retirement", "target_year": 2038, "target_amount_today": 10000000, "inflation_pct": 6, "priority": 1, "assigned_corpus": 0, "preferred_fund": ""}],
+                "broker_tax_buckets": {"ICICI Direct": "Self (Primary PAN)", "Zerodha": "Spouse (Wife PAN)"},
+            },
+            date(2026, 12, 17),
+            etf_liquidity={"NEXT50IETF": liq},
+            price_map={"NIFTYBEES": 294.4, "MID150BEES": 236.5},
+        )
+        self.assertTrue(mf_data["allocations"])
+        self.assertTrue(mf_data["allocations"][0]["preferred_fund"])
+        self.assertTrue(mf_data["allocations"][0]["sip_legs"])
+        self.assertTrue(mf_data["sip_plan"]["new_sip_schedule"])
         self.assertEqual(mf_data["passive_audit"]["switch_to_index_count"], 1)
         self.assertGreater(mf_data["passive_audit"]["passive_core_pct"], 70.0)
         self.assertEqual(len(mf_data["passive_audit"]["etf_checks"]), 2)

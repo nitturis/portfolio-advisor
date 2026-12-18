@@ -442,7 +442,15 @@ def load_portfolio_dashboard(
         target_eq_pct=summary.get("target_eq_pct"),
     )
     mutual_funds = build_mutual_funds_data(
-        holdings, profile, today, mf_analytics=mf_analytics, ledger_stats=ledger_stats, etf_liquidity=etf_liquidity, fds=fds
+        holdings,
+        profile,
+        today,
+        mf_analytics=mf_analytics,
+        ledger_stats=ledger_stats,
+        etf_liquidity=etf_liquidity,
+        fds=fds,
+        stocks_data=stocks,
+        price_map=price_map,
     )
     summary["segment_details"] = _build_segment_details(
         holdings=holdings,
