@@ -38,6 +38,7 @@ from src.analytics.transactions import analyze_icici_equity_ledger
 from src.ingest.fundamentals import (
     NseSession,
     _is_financial_sector,
+    fetch_nse_index_constituents,
     fetch_symbol_fundamentals,
     load_fundamentals_cache,
     refresh_equity_fundamentals,
@@ -90,6 +91,7 @@ class AdvisorConfig:
     sector_kpis_cache_path: str = "data/cache/sector_kpis.json"
     history_db_path: str = "data/cache/portfolio_history.db"
     watchlist_path: str = "config/watchlist.json"
+    market_scan_cache_path: str = "data/cache/market_scan.json"
     isin_cache_path: str = "data/cache/isin_nse_map.json"
     llm_config_path: str = "config/llm_providers.json"
     llm_secrets_dir: str = "llm_secrets"
@@ -427,6 +429,7 @@ def load_portfolio_dashboard(
     stocks["sell_proceeds_est"] = round(sell_proceeds_est, 0)
 
     watchlist = load_json(cfg.watchlist_path)
+    market_scan = load_json(cfg.market_scan_cache_path) if os.path.exists(cfg.market_scan_cache_path) else {}
     opportunities = build_opportunities_data(
         watchlist,
         holdings,
@@ -440,6 +443,7 @@ def load_portfolio_dashboard(
         sell_proceeds_est=sell_proceeds_est,
         actual_eq_pct=summary.get("actual_eq_pct"),
         target_eq_pct=summary.get("target_eq_pct"),
+        market_scan=market_scan,
     )
     mutual_funds = build_mutual_funds_data(
         holdings,
@@ -452,6 +456,7 @@ def load_portfolio_dashboard(
         stocks_data=stocks,
         price_map=price_map,
         sell_proceeds_est=sell_proceeds_est,
+        opportunities=opportunities,
     )
     summary["segment_details"] = _build_segment_details(
         holdings=holdings,
@@ -941,3 +946,97 @@ def refresh_watchlist_metrics(
         save_fundamentals_cache(cfg.fundamentals_cache_path, fund_map)
         save_sector_kpis_cache(cfg.sector_kpis_cache_path, sk_map)
     return {"ok": True, "refreshed": refreshed, "total": len(items)}
+
+
+def scan_market_opportunities(
+    cfg: AdvisorConfig,
+    max_stocks: int = 12,
+    index_fetcher=None,
+    fund_fetcher=None,
+    etf_fetcher=None,
+) -> dict:
+    """Scan live NSE ETFs and Nifty 50 quality-dip candidates to feed Tab 6 -> Tab 7."""
+    with _REFRESH_LOCK:
+        etf_liq_path = os.path.join(os.path.dirname(cfg.mf_analytics_cache_path) or ".", "etf_liquidity.json")
+        etf_liq: dict[str, dict] = load_json(etf_liq_path) if os.path.exists(etf_liq_path) else {}
+        shared_sess = NseSession()
+
+        etf_updated = 0
+        try:
+            bulk_etf = etf_fetcher() if etf_fetcher is not None else fetch_nse_etf_bulk_map()
+            if bulk_etf:
+                etf_liq.update(bulk_etf)
+                etf_updated = len(bulk_etf)
+                os.makedirs(os.path.dirname(etf_liq_path) or ".", exist_ok=True)
+                with open(etf_liq_path, "w", encoding="utf-8") as f:
+                    json.dump(etf_liq, f, indent=2)
+        except Exception:
+            pass
+
+        candidates = (
+            index_fetcher()
+            if index_fetcher is not None
+            else fetch_nse_index_constituents("NIFTY 50", session=shared_sess)
+        )
+        picks = list(candidates or [])[:max(1, int(max_stocks))]
+
+        fund_map = load_fundamentals_cache(cfg.fundamentals_cache_path)
+        sk_map = load_sector_kpis_cache(cfg.sector_kpis_cache_path)
+
+        def _fetch_cand(c: dict) -> tuple[str, dict | None, dict | None]:
+            sym = str(c.get("symbol") or "").strip().upper()
+            try:
+                fdata = (
+                    fund_fetcher(sym, fund_map.get(sym))
+                    if fund_fetcher is not None
+                    else fetch_symbol_fundamentals(sym, cached_entry=fund_map.get(sym), session=shared_sess)
+                )
+            except Exception:
+                fdata = None
+            sk = None
+            try:
+                ind = str((fdata or fund_map.get(sym) or c).get("industry") or "")
+                sk = fetch_sector_kpis_for_symbol(sym, industry=ind, session=shared_sess) if fund_fetcher is None else None
+            except Exception:
+                sk = None
+            return sym, fdata, sk
+
+        stocks_refreshed = 0
+        if picks:
+            with ThreadPoolExecutor(max_workers=min(4, len(picks))) as pool:
+                for sym, fdata, sk in pool.map(_fetch_cand, picks):
+                    if fdata:
+                        fund_map[sym] = fdata
+                        stocks_refreshed += 1
+                    if sk and any(k in sk for k in ("gnpa_pct", "nnpa_pct", "nim_pct", "casa_pct", "order_book_cr")):
+                        sk_map[sym] = sk
+
+        save_fundamentals_cache(cfg.fundamentals_cache_path, fund_map)
+        save_sector_kpis_cache(cfg.sector_kpis_cache_path, sk_map)
+
+        scan_doc = {
+            "scanned_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "index": "NIFTY 50",
+            "etf_count": etf_updated,
+            "candidates": picks,
+        }
+        os.makedirs(os.path.dirname(cfg.market_scan_cache_path) or ".", exist_ok=True)
+        with open(cfg.market_scan_cache_path, "w", encoding="utf-8") as f:
+            json.dump(scan_doc, f, indent=2)
+    return {"ok": True, "etf_count": etf_updated, "stocks_scanned": len(picks), "stocks_refreshed": stocks_refreshed}
+
+
+def update_one_time_satellite_split(cfg: AdvisorConfig, satellite_pct: float) -> dict:
+    """Persist Tab 7 One-Time Kids vs Watchlist/Market-Scan Satellite split % into profile config."""
+    try:
+        val = max(0.0, min(40.0, float(satellite_pct)))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid satellite_pct") from exc
+    with _REFRESH_LOCK:
+        prof = load_json(cfg.profile_path) or {}
+        inv = prof.setdefault("investor", {})
+        inv["one_time_satellite_pct"] = round(val, 1)
+        os.makedirs(os.path.dirname(cfg.profile_path) or ".", exist_ok=True)
+        with open(cfg.profile_path, "w", encoding="utf-8") as f:
+            json.dump(prof, f, indent=2)
+    return {"ok": True, "one_time_satellite_pct": round(val, 1)}

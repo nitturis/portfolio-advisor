@@ -1485,6 +1485,8 @@ def _build_sip_deployment_plan(
     etf_liquidity: dict[str, dict] | None = None,
     price_map: dict[str, float] | None = None,
     sell_proceeds_est: float = 0.0,
+    opportunities: dict | None = None,
+    profile: dict | None = None,
 ) -> tuple[list[dict], dict]:
     """Build concrete Goal SIP allocations, existing Stock/MF SIP audit, and current-price order schedule."""
     px_map: dict[str, float] = {str(k).upper(): float(v) for k, v in (price_map or {}).items() if v}
@@ -1542,9 +1544,26 @@ def _build_sip_deployment_plan(
             "status_note": "Recommended Direct Fund",
         }
 
-    def _pick_etf(sym: str, fallback_ltp: float = 0.0, note: str = "Liquid Core ETF") -> dict:
+    def _pick_etf(sym: str, fallback_ltp: float = 0.0, note: str = "Liquid Core ETF", fallback_mf: dict | None = None) -> dict:
+        liq = liq_map.get(sym) or {}
+        prem = liq.get("premium_pct")
+        trd_cr = liq.get("turnover_cr")
+        gate_fail = (prem is not None and float(prem) > 2.0) or (trd_cr is not None and float(trd_cr) < 1.5)
+        if gate_fail and fallback_mf is not None:
+            why = f"Prem {prem:+.1f}%" if (prem is not None and float(prem) > 2.0) else f"Thin turnover Rs. {float(trd_cr):.1f}Cr/d"
+            return {
+                **fallback_mf,
+                "status_note": f"Tab 6 ETF Gate ({sym}: {why}) → Coin Direct MF",
+                "gate_status": f"GATED ({sym}: {why})",
+            }
         ltp = float(px_map.get(sym) or fallback_ltp or 0.0)
-        inav = (liq_map.get(sym) or {}).get("inav")
+        inav = liq.get("inav")
+        if liq and prem is not None and trd_cr is not None:
+            gate_str = f"Tab 6 Verified (iNAV {float(prem):+.2f}% · Rs. {float(trd_cr):.1f}Cr/d)"
+        elif liq and prem is not None:
+            gate_str = f"Tab 6 iNAV {float(prem):+.2f}%"
+        else:
+            gate_str = "Limit near NSE iNAV"
         return {
             "instrument": sym,
             "kind": "Core ETF",
@@ -1553,15 +1572,16 @@ def _build_sip_deployment_plan(
             "price": round(ltp, 2),
             "inav": round(float(inav), 2) if inav else None,
             "status_note": note,
+            "gate_status": gate_str,
         }
 
     core_eq_1 = _pick_mf(usable_eq_mfs, "Parag Parikh Flexi Cap Fund - Direct Plan")
     core_eq_2 = _pick_mf(usable_multicap_mfs, "SBI Multicap Fund - Direct Plan", skip_name=core_eq_1["instrument"])
     debt_1 = _pick_mf(usable_debt_mfs, "HDFC Corporate Bond Fund - Direct Plan")
-    nifty_etf = _pick_etf("NIFTYBEES", note="Nifty 50 Core ETF (Limit near iNAV)")
-    mid_etf = _pick_etf("MID150BEES", note="Nifty Midcap 150 ETF (Limit near iNAV)")
-    junior_etf = _pick_etf("JUNIORBEES", note="Nifty Next 50 ETF (Limit near iNAV)")
-    liquid_etf = _pick_etf("LIQUIDCASE", note="Zerodha Nifty 1D Rate Liquid ETF")
+    nifty_etf = _pick_etf("NIFTYBEES", note="Nifty 50 Core ETF (Limit near iNAV)", fallback_mf=core_eq_1)
+    mid_etf = _pick_etf("MID150BEES", note="Nifty Midcap 150 ETF (Limit near iNAV)", fallback_mf=core_eq_2)
+    junior_etf = _pick_etf("JUNIORBEES", note="Nifty Next 50 ETF (Limit near iNAV)", fallback_mf=core_eq_1)
+    liquid_etf = _pick_etf("LIQUIDCASE", note="Zerodha Nifty 1D Rate Liquid ETF", fallback_mf=debt_1)
 
     # 2. Compute concrete goal SIP legs with current-date NAV/LTP & monthly qty
     allocations: list[dict] = []
@@ -1673,10 +1693,50 @@ def _build_sip_deployment_plan(
     monthly_planned_rs = round(sum(x["actual_amt"] for x in new_sip_schedule), 2)
     monthly_remaining_rs = round(max(0.0, surplus - monthly_planned_rs), 2)
 
-    # 2b. One-Time Buy Plan for Future Kids & Goal Shortfalls Funded by Stock Exits
+    # 2b. One-Time Buy Plan: Tab 6 Watchlist / Market-Scan Satellite Sleeve + Kids Horizon Lumpsums
     exit_proceeds = round(max(0.0, float(sell_proceeds_est or 0.0)), 0)
     is_sample_exit = exit_proceeds <= 0.0
-    ot_budget = exit_proceeds if exit_proceeds > 0 else 100000.0
+    total_ot_budget = exit_proceeds if exit_proceeds > 0 else 100000.0
+
+    inv_cfg = (profile or {}).get("investor") or {}
+    cfg_sat_pct = max(0.0, min(40.0, float(inv_cfg.get("one_time_satellite_pct") or 0.0)))
+    qual_stocks_src = [
+        r for r in ((opportunities or {}).get("qualified_buy_stocks") or [])
+        if str(r.get("opp_kind") or "") == "BUY" and float(r.get("cmp") or 0.0) > 0
+    ]
+
+    sat_items: list[dict] = []
+    sat_budget = round(total_ot_budget * cfg_sat_pct / 100.0, 0) if (cfg_sat_pct > 0 and qual_stocks_src) else 0.0
+    sat_rem = sat_budget
+    if sat_budget > 0 and qual_stocks_src:
+        pick_pool = qual_stocks_src[:3]
+        for s_idx, qst in enumerate(pick_pool):
+            if sat_rem <= 0:
+                break
+            cmp_s = float(qst.get("cmp") or 0.0)
+            cap_rm = float(qst.get("cap_room") or sat_rem)
+            target_sl = sat_rem if s_idx == len(pick_pool) - 1 else round(sat_budget / len(pick_pool), 0)
+            alloc_cap = min(sat_rem, cap_rm, target_sl)
+            qty_s = int(alloc_cap // cmp_s) if cmp_s > 0 else 0
+            if qty_s <= 0:
+                continue
+            cost_s = round(qty_s * cmp_s, 2)
+            sat_rem = max(0.0, sat_rem - cost_s)
+            sat_items.append({
+                "symbol": qst["symbol"],
+                "company_name": qst.get("company_name") or qst["symbol"],
+                "source": qst.get("source") or "Watchlist",
+                "score": int((qst.get("quant_eval") or {}).get("score") or 0),
+                "opp_call": qst.get("opp_call") or "BUY / ACCUMULATE",
+                "cap_room": round(cap_rm, 0),
+                "price": round(cmp_s, 2),
+                "est_qty": float(qty_s),
+                "actual_cost": cost_s,
+            })
+
+    sat_spent = round(sum(float(x["actual_cost"]) for x in sat_items), 2)
+    kids_budget = round(max(0.0, total_ot_budget - sat_spent), 2)
+    ot_budget = kids_budget
     kids_rows = [
         r for r in allocations_raw
         if any(k in str(r["goal"].get("label") or "").lower() for k in ("child", "kid", "edu", "college", "daughter", "son"))
@@ -1702,14 +1762,14 @@ def _build_sip_deployment_plan(
         g_budget = max(0.0, ot_budget - ot_spent) if is_last_g else round(ot_budget * w / tot_w_ot, 0)
 
         if yrs_ot <= 6.0:
-            liq_choice = liquid_etf if liquid_etf["price"] > 0 else debt_1
+            liq_choice = liquid_etf if (liquid_etf["price"] > 0 or liquid_etf.get("kind") == "Direct MF") else debt_1
             ot_splits = [(0.60, liq_choice), (0.40, core_eq_1)]
         elif yrs_ot <= 9.0:
-            eq_choice = nifty_etf if nifty_etf["price"] > 0 else core_eq_1
+            eq_choice = nifty_etf if (nifty_etf["price"] > 0 or nifty_etf.get("kind") == "Direct MF") else core_eq_1
             ot_splits = [(0.60, eq_choice), (0.40, core_eq_1)]
         else:
-            m_choice = mid_etf if mid_etf["price"] > 0 else core_eq_2
-            j_choice = junior_etf if junior_etf["price"] > 0 else (nifty_etf if nifty_etf["price"] > 0 else core_eq_1)
+            m_choice = mid_etf if (mid_etf["price"] > 0 or mid_etf.get("kind") == "Direct MF") else core_eq_2
+            j_choice = junior_etf if (junior_etf["price"] > 0 or junior_etf.get("kind") == "Direct MF") else (nifty_etf if nifty_etf["price"] > 0 else core_eq_1)
             ot_splits = [(0.55, m_choice), (0.45, j_choice)]
 
         g_rem = g_budget
@@ -1748,6 +1808,7 @@ def _build_sip_deployment_plan(
                 "qty_unit": qty_u,
                 "actual_cost": cost_ot,
                 "status_note": inst["status_note"],
+                "gate_status": inst.get("gate_status") or "",
             })
 
     # If leftover > smallest Direct MF or Liquid ETF price, allocate tightly into Core MF/LIQUIDCASE so we sit near budget
@@ -1759,8 +1820,6 @@ def _build_sip_deployment_plan(
         if top_mf["price"] > 0:
             top_mf["est_qty"] = round(top_mf["actual_cost"] / top_mf["price"], 2)
         ot_goal_boost[top_mf["goal"]] = ot_goal_boost.get(top_mf["goal"], 0.0) + leftover_ot
-        ot_spent = round(ot_spent + leftover_ot, 2)
-        leftover_ot = 0.0
     elif liquid_etf["price"] > 0 and leftover_ot >= liquid_etf["price"]:
         add_sh = int(leftover_ot // liquid_etf["price"])
         if add_sh > 0:
@@ -1770,11 +1829,10 @@ def _build_sip_deployment_plan(
                 liq_row["est_qty"] += add_sh
                 liq_row["actual_cost"] = round(liq_row["actual_cost"] + add_cost, 2)
                 ot_goal_boost[liq_row["goal"]] = ot_goal_boost.get(liq_row["goal"], 0.0) + add_cost
-                ot_spent = round(ot_spent + add_cost, 2)
-                leftover_ot = round(max(0.0, ot_budget - ot_spent), 2)
 
-    ot_spent = round(sum(float(it["actual_cost"]) for it in ot_items), 2)
-    leftover_ot = round(max(0.0, ot_budget - ot_spent), 2)
+    kids_spent = round(sum(float(it["actual_cost"]) for it in ot_items), 2)
+    total_ot_spent = round(kids_spent + sat_spent, 2)
+    leftover_ot = round(max(0.0, total_ot_budget - total_ot_spent), 2)
 
     ot_goal_summary = []
     for r in target_rows_ot:
@@ -1795,9 +1853,17 @@ def _build_sip_deployment_plan(
 
     one_time_plan = {
         "sell_proceeds_est": round(exit_proceeds, 0),
-        "planning_budget": round(ot_budget, 0),
+        "planning_budget": round(total_ot_budget, 0),
         "is_sample_budget": is_sample_exit,
-        "planned_rs": round(ot_spent, 2),
+        "configured_satellite_pct": cfg_sat_pct,
+        "satellite_pct": round(cfg_sat_pct if sat_items else 0.0, 1),
+        "kids_budget_rs": round(kids_budget, 0),
+        "kids_planned_rs": round(kids_spent, 2),
+        "satellite_budget_rs": round(sat_budget, 0),
+        "satellite_planned_rs": round(sat_spent, 2),
+        "satellite_items": sat_items,
+        "qualified_watchlist_count": len(qual_stocks_src),
+        "planned_rs": round(total_ot_spent, 2),
         "remaining_rs": round(leftover_ot, 2),
         "items": ot_items,
         "goal_summary": ot_goal_summary,
@@ -1908,8 +1974,8 @@ def _build_sip_deployment_plan(
         "freed_stock_sip_amt": round(freed_stock_sip_amt, 0),
         "continue_stock_sip_amt": round(continue_stock_sip_amt, 0),
         "effective_budget": round(surplus + freed_stock_sip_amt, 0),
-        "combined_budget_rs": round(surplus + ot_budget, 0),
-        "combined_planned_rs": round(monthly_planned_rs + ot_spent, 2),
+        "combined_budget_rs": round(surplus + total_ot_budget, 0),
+        "combined_planned_rs": round(monthly_planned_rs + total_ot_spent, 2),
         "existing_stock_sips": existing_stock_sips,
         "existing_mf_sips": existing_mf_sips,
         "new_sip_schedule": new_sip_schedule,
@@ -1929,6 +1995,7 @@ def build_mutual_funds_data(
     stocks_data: dict | None = None,
     price_map: dict[str, float] | None = None,
     sell_proceeds_est: float = 0.0,
+    opportunities: dict | None = None,
 ) -> dict:
     """Compute structured Mutual Funds switch plan, SIP allocation, Varsity audit, and tax playbook."""
     mf_plan = plan_mf_switches(holdings, profile, ledger_stats=ledger_stats)
@@ -2319,6 +2386,8 @@ def build_mutual_funds_data(
         etf_liquidity=etf_liquidity,
         price_map=price_map,
         sell_proceeds_est=sell_proceeds_est,
+        opportunities=opportunities,
+        profile=profile,
     )
 
     return {
@@ -3065,6 +3134,97 @@ def _is_etf_symbol(sym: str) -> bool:
     )
 
 
+def _score_opportunity_stock(
+    sym: str,
+    target_price: float,
+    thesis: str,
+    fund: dict | None,
+    sk: dict | None,
+    ai_raw: dict | None,
+    held_qty: int,
+    held_val: float,
+    cap_room: float,
+    unique_eq_count: int,
+    cmp_fallback: float = 0.0,
+    ident_o: dict | None = None,
+    source: str = "Watchlist",
+    pct_from_52w_high: float | None = None,
+) -> dict:
+    """Evaluate a Watchlist or Market-Scan equity candidate using the 3-axis IPS scorer and caps."""
+    cmp_px = float((fund or {}).get("last_price") or cmp_fallback or 0.0)
+    sig = assess_stock_signal(fund, is_loss=False, is_micro=False)
+    qe = evaluate_pre_exit_quantitatively(
+        sym,
+        fund,
+        ai_entry=ai_raw,
+        holding_ctx={"qty": held_qty, "val": held_val, "pnl": 0.0},
+        sector_kpis=sk,
+    )
+    score = int(qe["score"])
+    cov = int(qe["coverage_pct"])
+    mos_pct = ((target_price - cmp_px) / target_price * 100.0) if (target_price > 0 and cmp_px > 0) else None
+
+    if cov < 55:
+        opp_call = "VERIFY / REFRESH DATA"
+        opp_kind = "VERIFY"
+    elif held_val > 0 and cap_room < 5000:
+        opp_call = "AT 8% CAP LIMIT (HOLD)"
+        opp_kind = "HOLD"
+    elif score >= 68 and (target_price <= 0 or (cmp_px > 0 and cmp_px <= target_price)):
+        if unique_eq_count > 20 and held_qty == 0:
+            opp_call = "WATCH (IPS >20 Stock Cap)"
+            opp_kind = "WATCH"
+        else:
+            opp_call = "BUY / ACCUMULATE"
+            opp_kind = "BUY"
+    elif score >= 58:
+        opp_call = "WATCH / WAIT FOR DIP"
+        opp_kind = "WATCH"
+    else:
+        opp_call = "AVOID / WEAK"
+        opp_kind = "AVOID"
+
+    buy_budget = min(25000.0, cap_room)
+    buy_qty = max(1, int(buy_budget // cmp_px)) if (opp_kind == "BUY" and cmp_px > 0 and buy_budget >= cmp_px) else 0
+    ident = ident_o or {}
+    return {
+        "symbol": sym,
+        "is_etf": False,
+        "source": source,
+        "company_name": ident.get("company_name") or _format_company_name((fund or {}).get("company_name") or (fund or {}).get("scr_company_name"), sym),
+        "isin": ident.get("isin") or str((fund or {}).get("isin") or "").strip().upper(),
+        "broker_symbol": ident.get("broker_symbol") or sym,
+        "cmp": round(cmp_px, 2),
+        "target_price": round(target_price, 2),
+        "mos_pct": round(mos_pct, 1) if mos_pct is not None else None,
+        "pct_from_52w_high": pct_from_52w_high,
+        "thesis": thesis,
+        "held_qty": held_qty,
+        "held_val": round(held_val, 0),
+        "cap_room": round(cap_room, 0),
+        "sig_verdict": sig["verdict"],
+        "sig_summary": sig["summary"],
+        "quant_eval": qe,
+        "ai_verdict": extract_ai_verdict_gist(ai_raw),
+        "opp_call": opp_call,
+        "opp_kind": opp_kind,
+        "buy_qty": buy_qty,
+    }
+
+
+def _classify_nse_etf_category(sym: str, asset_txt: str) -> str:
+    txt = f"{sym} {asset_txt}".upper()
+    if any(k in txt for k in ("LIQUID", "OVERNIGHT", "1D RATE", "GILT", "BHARAT BOND")):
+        return "Liquid / Debt ETF"
+    if any(k in txt for k in ("GOLD", "SILVER")):
+        return "Gold / Silver ETF"
+    if any(k in txt for k in ("MIDCAP", "MID150", "NEXT 50", "NEXT50", "JUNIOR", "500")):
+        return "Mid / Next 50 / Broad ETF"
+    if any(k in txt for k in ("NIFTY 50", "NIFTYBEES", "NIFTYIETF", "SENSEX", "NIFTY 100", "NIFTY100")):
+        return "Nifty / Sensex Core ETF"
+    return "Sector / Intl ETF"
+
+
 def build_opportunities_data(
     watchlist: dict | None,
     holdings: pd.DataFrame,
@@ -3078,8 +3238,9 @@ def build_opportunities_data(
     sell_proceeds_est: float = 0.0,
     actual_eq_pct: float | None = None,
     target_eq_pct: float | None = None,
+    market_scan: dict | None = None,
 ) -> dict:
-    """Evaluate Watchlist / New Investment Opportunities & Post-Sell ETF Redeployment Plan."""
+    """Evaluate Watchlist & NSE Market Scan Candidates + iNAV Gate feeding Tab 7."""
     items_raw = (watchlist or {}).get("items") or []
     fund_map = fundamentals or {}
     sk_map = sector_kpis or {}
@@ -3262,73 +3423,111 @@ def build_opportunities_data(
             })
             continue
 
-        cmp_px = float((fund or {}).get("last_price") or px_map.get(sym) or 0.0)
-        sig = assess_stock_signal(fund, is_loss=False, is_micro=False)
-        qe = evaluate_pre_exit_quantitatively(
-            sym,
-            fund,
-            ai_entry=ai_raw,
-            holding_ctx={"qty": held_qty, "val": held_val, "pnl": 0.0},
-            sector_kpis=sk,
+        evaluated.append(_score_opportunity_stock(
+            sym=sym,
+            target_price=target_price,
+            thesis=thesis,
+            fund=fund,
+            sk=sk,
+            ai_raw=ai_raw,
+            held_qty=held_qty,
+            held_val=held_val,
+            cap_room=cap_room,
+            unique_eq_count=unique_eq_count,
+            cmp_fallback=float(px_map.get(sym) or 0.0),
+            ident_o=id_by_sym_opp.get(sym, {}),
+            source="Watchlist",
+        ))
+
+    wl_syms = {str(r["symbol"]).upper() for r in evaluated}
+
+    # NSE ETF Bulk Market Scan (rank liquid core ETFs + surface premium traps)
+    etf_market_scan: list[dict] = []
+    for sym_e, liq in etf_liq_map.items():
+        ltp_e = float(liq.get("ltp") or 0.0)
+        if ltp_e <= 0:
+            continue
+        prem_e = liq.get("premium_pct")
+        trd_e = liq.get("turnover_cr")
+        gate_ok = bool(
+            (trd_e is None or float(trd_e) >= 1.5)
+            and (prem_e is None or abs(float(prem_e)) <= 1.5)
         )
-        score = int(qe["score"])
-        cov = int(qe["coverage_pct"])
-        mos_pct = ((target_price - cmp_px) / target_price * 100.0) if (target_price > 0 and cmp_px > 0) else None
-
-        if cov < 55:
-            opp_call = "VERIFY / REFRESH DATA"
-            opp_kind = "VERIFY"
-        elif held_val > 0 and cap_room < 5000:
-            opp_call = "AT 8% CAP LIMIT (HOLD)"
-            opp_kind = "HOLD"
-        elif score >= 68 and (target_price <= 0 or (cmp_px > 0 and cmp_px <= target_price)):
-            if unique_eq_count > 20 and held_qty == 0:
-                opp_call = "WATCH (IPS >20 Stock Cap)"
-                opp_kind = "WATCH"
-            else:
-                opp_call = "BUY / ACCUMULATE"
-                opp_kind = "BUY"
-        elif score >= 58:
-            opp_call = "WATCH / WAIT FOR DIP"
-            opp_kind = "WATCH"
+        cat_e = _classify_nse_etf_category(sym_e, str(liq.get("asset") or ""))
+        if prem_e is not None and float(prem_e) > 2.0:
+            gate_note = f"BLOCKED (+{float(prem_e):.1f}% Prem)"
+        elif trd_e is not None and float(trd_e) < 1.5:
+            gate_note = f"THIN (Rs. {float(trd_e):.1f}Cr/d → Coin MF)"
         else:
-            opp_call = "AVOID / WEAK"
-            opp_kind = "AVOID"
-
-        buy_budget = min(25000.0, cap_room)
-        buy_qty = max(1, int(buy_budget // cmp_px)) if (opp_kind == "BUY" and cmp_px > 0 and buy_budget >= cmp_px) else 0
-
-        ident_o = id_by_sym_opp.get(sym, {})
-        evaluated.append({
-            "symbol": sym,
-            "is_etf": False,
-            "company_name": ident_o.get("company_name") or _format_company_name((fund or {}).get("company_name") or (fund or {}).get("scr_company_name"), sym),
-            "isin": ident_o.get("isin") or str((fund or {}).get("isin") or "").strip().upper(),
-            "broker_symbol": ident_o.get("broker_symbol") or sym,
-            "cmp": round(cmp_px, 2),
-            "target_price": round(target_price, 2),
-            "mos_pct": round(mos_pct, 1) if mos_pct is not None else None,
-            "thesis": thesis,
-            "held_qty": held_qty,
-            "held_val": round(held_val, 0),
-            "cap_room": round(cap_room, 0),
-            "sig_verdict": sig["verdict"],
-            "sig_summary": sig["summary"],
-            "quant_eval": qe,
-            "ai_verdict": extract_ai_verdict_gist(ai_raw),
-            "opp_call": opp_call,
-            "opp_kind": opp_kind,
-            "buy_qty": buy_qty,
+            gate_note = "PASS (Feeds Tab 7 ETFs)"
+        etf_market_scan.append({
+            "symbol": sym_e,
+            "name": str(liq.get("asset") or sym_e),
+            "category": cat_e,
+            "ltp": round(ltp_e, 2),
+            "inav": round(float(liq["inav"]), 2) if liq.get("inav") else None,
+            "premium_pct": prem_e,
+            "turnover_cr": trd_e,
+            "chg_365d": liq.get("per_change_365d"),
+            "gate_ok": gate_ok,
+            "gate_note": gate_note,
+            "in_watchlist": sym_e in wl_syms,
+            "held_val": round(held_val_by_sym.get(sym_e, 0.0), 0),
         })
+    cat_prio = {"Nifty / Sensex Core ETF": 0, "Mid / Next 50 / Broad ETF": 1, "Liquid / Debt ETF": 2, "Gold / Silver ETF": 3, "Sector / Intl ETF": 4}
+    etf_market_scan.sort(key=lambda e: (0 if e["gate_ok"] else 1, cat_prio.get(e["category"], 9), -(float(e["turnover_cr"] or 0.0))))
+    etf_market_scan = etf_market_scan[:24]
+
+    # NSE Index (Nifty 50 Quality Dip) Market Scan Candidates
+    stock_market_scan: list[dict] = []
+    for mc in ((market_scan or {}).get("candidates") or []):
+        sym_m = str(mc.get("symbol") or "").strip().upper()
+        if not sym_m:
+            continue
+        hv = held_val_by_sym.get(sym_m, 0.0)
+        hq = held_qty_by_sym.get(sym_m, 0)
+        pct_hi = mc.get("pct_from_52w_high")
+        ind_m = str(mc.get("industry") or "").strip()
+        thesis_m = f"Nifty 50 Dip Scan{f' ({pct_hi:+.1f}% vs 52W High)' if pct_hi is not None else ''}{f' · {ind_m}' if ind_m else ''}"
+        scored_m = _score_opportunity_stock(
+            sym=sym_m,
+            target_price=0.0,
+            thesis=thesis_m,
+            fund=fund_map.get(sym_m),
+            sk=sk_map.get(sym_m),
+            ai_raw=verif_map.get(sym_m),
+            held_qty=hq,
+            held_val=hv,
+            cap_room=max(0.0, cap_limit - hv),
+            unique_eq_count=unique_eq_count,
+            cmp_fallback=float(mc.get("last_price") or px_map.get(sym_m) or 0.0),
+            ident_o={"company_name": mc.get("company_name") or sym_m},
+            source="Nifty 50 Scan",
+            pct_from_52w_high=pct_hi,
+        )
+        scored_m["in_watchlist"] = sym_m in wl_syms
+        stock_market_scan.append(scored_m)
 
     order_rank = {"BUY": 0, "WATCH": 1, "HOLD": 2, "VERIFY": 3, "AVOID": 4}
     evaluated.sort(key=lambda r: (order_rank.get(r["opp_kind"], 9), -int(r["quant_eval"]["score"]), r["symbol"]))
+    stock_market_scan.sort(key=lambda r: (order_rank.get(r["opp_kind"], 9), -int(r["quant_eval"]["score"]), r["symbol"]))
+
+    qual_by_sym: dict[str, dict] = {}
+    for r in evaluated + stock_market_scan:
+        if not r.get("is_etf") and r.get("opp_kind") == "BUY" and r["symbol"] not in qual_by_sym:
+            qual_by_sym[r["symbol"]] = r
+    qualified_buy_stocks = sorted(qual_by_sym.values(), key=lambda r: (-int(r["quant_eval"]["score"]), r["symbol"]))
+
     return {
         "ref_date": str(ref_date),
         "unique_eq_count": unique_eq_count,
         "stock_cap_alert": unique_eq_count > 20,
         "redeploy_plan": redeploy_plan,
         "items": evaluated,
+        "etf_market_scan": etf_market_scan,
+        "stock_market_scan": stock_market_scan,
+        "market_scan_at": str((market_scan or {}).get("scanned_at") or ""),
+        "qualified_buy_stocks": qualified_buy_stocks,
         "buy_count": sum(1 for r in evaluated if r["opp_kind"] == "BUY"),
         "watch_count": sum(1 for r in evaluated if r["opp_kind"] == "WATCH"),
     }

@@ -21,7 +21,9 @@ from src.web.service import (
     save_inbox_upload,
     save_llm_settings,
     save_user_config,
+    scan_market_opportunities,
     test_llm_settings,
+    update_one_time_satellite_split,
     update_watchlist,
     verify_pre_exit_symbol,
 )
@@ -323,6 +325,29 @@ def make_handler(cfg: AdvisorConfig):
                 try:
                     res = refresh_watchlist_metrics(cfg)
                     self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/watchlist/scan":
+                if is_async:
+                    job_id = _start_bg_job("watchlist-scan", lambda: scan_market_opportunities(cfg))
+                    self._send_json(202, {"ok": True, "status": "running", "job_id": job_id})
+                    return
+                try:
+                    res = scan_market_opportunities(cfg)
+                    self._send_json(200, res)
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/sip-split":
+                try:
+                    req_json = json.loads(body.decode("utf-8") or "{}")
+                    res = update_one_time_satellite_split(cfg, req_json.get("satellite_pct", 0.0))
+                    self._send_json(200, res)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
                 except Exception as exc:
                     self._send_json(500, {"ok": False, "error": str(exc)})
                 return

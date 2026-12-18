@@ -4057,6 +4057,13 @@ def render_sip_plan_page(data: dict) -> str:
     ot_plan = sip_plan.get("one_time_plan") or {}
     sell_proceeds_est = float(ot_plan.get("sell_proceeds_est") or 0.0)
     ot_budget = float(ot_plan.get("planning_budget") or 0.0)
+    kids_budget_rs = float(ot_plan.get("kids_budget_rs") or ot_budget)
+    kids_planned_rs = float(ot_plan.get("kids_planned_rs") or ot_plan.get("planned_rs") or 0.0)
+    sat_items = ot_plan.get("satellite_items") or []
+    sat_planned_rs = float(ot_plan.get("satellite_planned_rs") or 0.0)
+    sat_pct = float(ot_plan.get("satellite_pct") or 0.0)
+    cfg_sat_pct = float(ot_plan.get("configured_satellite_pct") or 0.0)
+    qual_wl_cnt = int(ot_plan.get("qualified_watchlist_count") or 0)
     is_sample_budget = bool(ot_plan.get("is_sample_budget"))
     ot_planned_rs = float(ot_plan.get("planned_rs") or 0.0)
     ot_remaining_rs = float(ot_plan.get("remaining_rs") or max(0.0, ot_budget - ot_planned_rs))
@@ -4162,10 +4169,12 @@ def render_sip_plan_page(data: dict) -> str:
                 f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
                 f'onclick="executeCoinAction({_e(json.dumps(it["instrument"]))}, \'Kids Goal Lumpsum Buy\')">Lumpsum in Coin ↗</button></div>'
             )
+        gate_s = str(it.get("gate_status") or "").strip()
+        gate_badge = f'<div class="muted" style="font-size:11px;margin-top:2px">{_e(gate_s)}</div>' if gate_s else ""
         ot_item_rows_list.append(
             f'<tr>'
             f'<td><strong>{_e(it["goal"])}</strong><div class="muted">{it.get("yrs", 0):.1f}y · {it.get("pct", 0)}% split</div></td>'
-            f'<td><strong>{_e(it["instrument"])}</strong><div><span class="badge badge-hold">{_e(it["kind"])}</span> <span class="muted">{_e(it["broker"])}</span></div></td>'
+            f'<td><strong>{_e(it["instrument"])}</strong><div><span class="badge badge-hold">{_e(it["kind"])}</span> <span class="muted">{_e(it["broker"])}</span></div>{gate_badge}</td>'
             f'<td class="num">{_e(px_str)}<div class="muted">{_e(it.get("price_label", ""))}</div></td>'
             f'<td class="num">{qty_str}</td>'
             f'<td class="num"><strong>{_inr(act_c)}</strong></td>'
@@ -4173,16 +4182,65 @@ def render_sip_plan_page(data: dict) -> str:
             f'</tr>'
         )
     if ot_item_rows_list:
-        b_lbl = "Sample Rs. 1L Budget" if is_sample_budget else f"Stock Exits ({_inr(ot_budget)})"
+        b_lbl = f"Kids Budget ({_inr(kids_budget_rs)})" if sat_items else ("Sample Rs. 1L Budget" if is_sample_budget else f"Stock Exits ({_inr(ot_budget)})")
         ot_item_rows_list.append(
             f'<tr style="background:#f8fafc;font-weight:700">'
-            f'<td colspan="3">Total One-Time Kids Lumpsum vs. {_e(b_lbl)}</td>'
-            f'<td class="num">Residual: {_inr(ot_remaining_rs)}</td>'
-            f'<td class="num pos">{_inr(ot_planned_rs)}</td>'
-            f'<td>{_inr(combined_planned_rs)} combined / {_inr(combined_budget_rs)} total budget</td>'
+            f'<td colspan="3">Total Kids Horizon Lumpsum vs. {_e(b_lbl)}</td>'
+            f'<td class="num">Residual: {_inr(ot_remaining_rs if not sat_items else max(0.0, kids_budget_rs - kids_planned_rs))}</td>'
+            f'<td class="num pos">{_inr(kids_planned_rs)}</td>'
+            f'<td>{_inr(ot_planned_rs)} total one-time / {_inr(ot_budget)} exit pool</td>'
             f'</tr>'
         )
     ot_item_rows_html = "".join(ot_item_rows_list) or '<tr><td colspan="6" class="muted">No one-time kids buys calculated.</td></tr>'
+
+    # B.3 Watchlist & Market-Scan One-Time Satellite Orders (within single exit budget)
+    sat_rows_list = []
+    for st in sat_items:
+        q_st = int(round(float(st.get("est_qty") or 0)))
+        px_st = float(st.get("price") or 0.0)
+        act_st = float(st.get("actual_cost") or 0.0)
+        st_btn = _broker_action_buttons("Zerodha", st["symbol"], "BUY", q_st, px_st, label=f"Kite BUY {q_st} {st['symbol']}") if q_st > 0 and px_st > 0 else "-"
+        sat_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(st["symbol"])}</strong> <span class="badge badge-neutral">{_e(st.get("source", "Watchlist"))}</span><div class="muted">{_e(st.get("company_name", ""))}</div></td>'
+            f'<td><span class="badge badge-invest">{_e(st.get("opp_call", "BUY"))} ({st.get("score", 0)}/100)</span></td>'
+            f'<td class="num">{_inr(st.get("cap_room", 0))}</td>'
+            f'<td class="num">Rs. {px_st:,.2f}</td>'
+            f'<td class="num"><strong>{q_st:,d} shares</strong></td>'
+            f'<td class="num"><strong>{_inr(act_st)}</strong></td>'
+            f'<td>{st_btn}</td>'
+            f'</tr>'
+        )
+    if sat_rows_list:
+        sat_rows_list.append(
+            f'<tr style="background:#f8fafc;font-weight:700">'
+            f'<td colspan="4">Total Watchlist / Scan Satellite ({sat_pct:.0f}% Slice) + Kids ({_inr(kids_planned_rs)})</td>'
+            f'<td class="num">Total Unspent: {_inr(ot_remaining_rs)}</td>'
+            f'<td class="num pos">{_inr(sat_planned_rs)}</td>'
+            f'<td>Combined One-Time: {_inr(ot_planned_rs)} / {_inr(ot_budget)}</td>'
+            f'</tr>'
+        )
+    if sat_rows_list:
+        sat_section_html = (
+            '<h3 style="margin:16px 0 8px;font-size:14.5px">B.3 Watchlist &amp; Market-Scan One-Time Satellite Orders (Tab 6 Qualified BUYs)</h3>'
+            '<div class="table-wrap"><table>'
+            '<thead><tr><th>Stock &amp; Source</th><th>Tab 6 IPS Call</th><th class="num">8% Cap Room</th><th class="num">Live CMP</th><th class="num">Est. Qty</th><th class="num">Exact Cost</th><th>Order &amp; Execute</th></tr></thead>'
+            f'<tbody>{"".join(sat_rows_list)}</tbody></table></div>'
+        )
+    elif round(cfg_sat_pct) > 0 and qual_wl_cnt == 0:
+        sat_section_html = (
+            '<div class="alert-item" style="margin-top:12px"><strong>B.3 Watchlist Satellite (0 Rs. used):</strong> '
+            'No stocks currently pass Tab 6 BUY / ACCUMULATE within your 15–20 stock cap and 8% limit, so 100% shifted cleanly to Kids Goals above. '
+            '<a href="/opportunities">Run Market Scan on Tab 6 →</a></div>'
+        )
+    else:
+        sat_section_html = (
+            '<div class="alert-item" style="margin-top:12px"><strong>B.3 Watchlist &amp; Market-Scan Satellite (0% active):</strong> '
+            '100% of Stock Exits is allocated to Kids Horizon ETFs/MFs. Select <strong>85% Kids + 15% Watchlist/Scan</strong> above if you want Tab 6 qualified <code>BUY</code> stocks (like held compounders below the 8% cap) included in one-time buys.</div>'
+        )
+    act0 = " active" if round(cfg_sat_pct) == 0 else ""
+    act15 = " active" if round(cfg_sat_pct) == 15 else ""
+    act25 = " active" if round(cfg_sat_pct) == 25 else ""
 
     exist_sip_rows_html, sip_cnts = _build_existing_sip_rows(sip_plan)
     stock_sips_all = sip_plan.get("existing_stock_sips") or []
@@ -4203,9 +4261,10 @@ def render_sip_plan_page(data: dict) -> str:
     <div class="page-header">
       <div>
         <h1 class="page-title">7. SIP &amp; Kids Goal Plan (Monthly + One-Time Execution)</h1>
-        <p class="page-sub">Sizes exact Monthly SIP orders ({_inr(monthly_surplus)}/mo cap) and Kids Target One-Time Buys ({_inr(ot_budget)} stock exit pool) using live {_e(ref_dt_lbl)} NAV / LTP.</p>
+        <p class="page-sub">Step 2 of 2 — Receives Tab 6 qualified Watchlist/Market-Scan picks &amp; ETF iNAV gates, sizing exact Monthly SIPs ({_inr(monthly_surplus)}/mo) and One-Time Buys ({_inr(ot_budget)} stock exits) using live {_e(ref_dt_lbl)} prices.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a href="/opportunities" class="btn btn-outline">← Step 1: Watchlist &amp; Market Scan</a>
         <a href="https://coin.zerodha.com/funds" target="_blank" rel="noopener" class="btn btn-primary">Open Zerodha Coin ↗</a>
         <a href="https://kite.zerodha.com" target="_blank" rel="noopener" class="btn btn-outline">Open Zerodha Kite ↗</a>
         <a href="/stocks?filter=SELL" class="btn btn-outline">View Stock Exits →</a>
@@ -4213,7 +4272,7 @@ def render_sip_plan_page(data: dict) -> str:
     </div>
 
     <div class="alert-item alert-ok" style="margin-bottom:14px">
-      <strong>Budget Fit Check ({_e(ref_dt_lbl)} Live Prices):</strong> Monthly SIP Planned <strong>{_inr(monthly_planned_rs)}/mo</strong> (cap {_inr(monthly_surplus)}/mo · buffer {_inr(monthly_remaining_rs)}/mo) + Kids One-Time Buy <strong>{_inr(ot_planned_rs)}</strong> ({_e(exit_src_note)} · residual {_inr(ot_remaining_rs)}) = <strong>{_inr(combined_planned_rs)}</strong> combined within <strong>{_inr(combined_budget_rs)}</strong> total funding.
+      <strong>Budget Fit Check ({_e(ref_dt_lbl)} Live Prices · Driven by Tab 6 Gates):</strong> Monthly SIP Planned <strong>{_inr(monthly_planned_rs)}/mo</strong> (cap {_inr(monthly_surplus)}/mo · buffer {_inr(monthly_remaining_rs)}/mo) + One-Time Buy <strong>{_inr(ot_planned_rs)}</strong> ({_inr(kids_planned_rs)} Kids + {_inr(sat_planned_rs)} Watchlist/Scan · {_e(exit_src_note)} · residual {_inr(ot_remaining_rs)}) = <strong>{_inr(combined_planned_rs)}</strong> combined within <strong>{_inr(combined_budget_rs)}</strong>.
     </div>
 
     <section class="kpi-grid">
@@ -4223,9 +4282,9 @@ def render_sip_plan_page(data: dict) -> str:
         <div class="kpi-note">Budget: {_inr(monthly_surplus)}/mo · Unallocated: {_inr(monthly_remaining_rs)}/mo</div>
       </div>
       <div class="kpi-card kpi-tile" role="button" tabindex="0" onclick="jumpToOneTimePlan()" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();jumpToOneTimePlan();}}">
-        <div class="tile-head"><span class="kpi-label">Kids One-Time Lumpsum</span><span class="tile-arrow">B.1 Kids Plan ↘</span></div>
+        <div class="tile-head"><span class="kpi-label">One-Time Stock Exit Plan</span><span class="tile-arrow">B.1 Plan ↘</span></div>
         <div class="kpi-val pos">{_inr(ot_planned_rs)}</div>
-        <div class="kpi-note">{_e(exit_src_note)} · Resid: {_inr(ot_remaining_rs)}</div>
+        <div class="kpi-note">{_inr(kids_planned_rs)} Kids + {_inr(sat_planned_rs)} Watchlist ({qual_wl_cnt} BUY qual)</div>
       </div>
       <div class="kpi-card kpi-tile kpi-tile-featured" role="button" tabindex="0" onclick="openC3SipFilter('STOP_PAUSE')" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();openC3SipFilter('STOP_PAUSE');}}">
         <div class="tile-head"><span class="kpi-label">Freed From Stop/Pause SIPs</span><span class="tile-arrow">Show List ↘</span></div>
@@ -4273,8 +4332,13 @@ def render_sip_plan_page(data: dict) -> str:
     <section id="sip-one-time-buy" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">B. One-Time Kids Target Lumpsum Buy Plan (Stock Exit Proceeds: {_inr(ot_budget)})</h2>
-          <p class="card-sub">Execution guideline: As Stock SELL orders clear into settled cash, deploy into whole ETF shares and Direct Coin units below using live {_e(ref_dt_lbl)} prices.</p>
+          <h2 class="card-title">B. One-Time Kids Target &amp; Watchlist Lumpsum Plan (Stock Exit Proceeds: {_inr(ot_budget)})</h2>
+          <p class="card-sub">Execution guideline: Tab 6 screens ETF iNAV spreads and qualified BUY stocks; Tab 7 deploys settled Stock Exit cash into Kids goals first plus any optional Watchlist/Market-Scan slice below.</p>
+        </div>
+        <div class="pill-group" title="Choose how Stock Exit proceeds split between Kids Horizon ETFs/MFs and Tab 6 Qualified BUY Stocks">
+          <button type="button" class="filter-pill{act0}" onclick="setOneTimeSplit(0, this)">100% Kids Goals</button>
+          <button type="button" class="filter-pill{act15}" onclick="setOneTimeSplit(15, this)">85% Kids + 15% Watchlist/Scan</button>
+          <button type="button" class="filter-pill{act25}" onclick="setOneTimeSplit(25, this)">75% Kids + 25% Watchlist/Scan</button>
         </div>
       </div>
       <h3 style="margin:4px 0 8px;font-size:14.5px">B.1 Kids Corpus Boost Summary</h3>
@@ -4284,13 +4348,14 @@ def render_sip_plan_page(data: dict) -> str:
           <tbody>{ot_goal_rows_html}</tbody>
         </table>
       </div>
-      <h3 style="margin:0 0 8px;font-size:14.5px">B.2 Exact One-Time Buy Orders (Sized Tightly to {_inr(ot_budget)})</h3>
+      <h3 style="margin:0 0 8px;font-size:14.5px">B.2 Exact Kids Horizon Buy Orders (Tab 6 iNAV-Gated · Budget {_inr(kids_budget_rs)})</h3>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Goal</th><th>Instrument &amp; Broker</th><th class="num">Live Price (NAV / LTP)</th><th class="num">Est. Qty</th><th class="num">Exact Cost</th><th>Order &amp; Execute</th></tr></thead>
           <tbody>{ot_item_rows_html}</tbody>
         </table>
       </div>
+      {sat_section_html}
     </section>
 
     <details id="mf-existing-sips" class="card" open>
@@ -4386,6 +4451,24 @@ def render_sip_plan_page(data: dict) -> str:
       });
       const emptyR = document.getElementById('etf-empty-row');
       if (emptyR) emptyR.style.display = vis === 0 ? '' : 'none';
+    }
+
+    async function setOneTimeSplit(pct, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/sip-split', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ satellite_pct: pct }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Failed to update split');
+        showToast('Saved One-Time Split (' + (100 - out.one_time_satellite_pct) + '% Kids / ' + out.one_time_satellite_pct + '% Watchlist). Updating...');
+        setTimeout(() => window.location.reload(), 300);
+      } catch (err) {
+        showToast('Split error: ' + err.message, 5000);
+        if (btn) btn.disabled = false;
+      }
     }
     """
     return _render_shell("SIP & Kids Goal Plan", "sip", ref_dt_lbl, body, extra_js=extra_js)
@@ -5093,176 +5176,189 @@ def render_settings_page(data: dict) -> str:
     return _render_shell("Profile & Goals Setup", "settings", ref_date, body, extra_js=extra_js)
 
 
+def _build_opp_stock_row(
+    r: dict,
+    verif_map: dict,
+    opp_ips_map: dict[str, dict],
+    *,
+    is_scan_row: bool = False,
+) -> str:
+    """Render one Watchlist or Market-Scan candidate row and register its IPS breakdown."""
+    sym = r["symbol"]
+    qe = r.get("quant_eval") or {}
+    score = qe.get("score")
+    cov = qe.get("coverage_pct")
+    qual = qe.get("quality_score")
+    traj = qe.get("trajectory", "N/A")
+    val_lbl = qe.get("valuation_label", "Valuation N/A")
+    okind = r["opp_kind"]
+    badge_kind = "INVEST" if okind == "BUY" else ("HOLD" if okind == "HOLD" else ("SELL" if okind == "AVOID" else "TRIM"))
+
+    cmp_px = float(r.get("cmp") or 0.0)
+    tgt_px = float(r.get("target_price") or 0.0)
+    mos = r.get("mos_pct")
+    mos_str = f" ({mos:+.1f}% vs target)" if mos is not None else ""
+    pct_52w = r.get("pct_from_52w_high")
+    dip_note = f'<div class="muted">52W High Delta: {pct_52w:+.1f}%</div>' if pct_52w is not None else ""
+    px_cell = (
+        f"<div><strong>{_inr(cmp_px)}</strong></div>"
+        + (f'<div class="muted">Target: {_inr(tgt_px)}{_e(mos_str)}</div>' if tgt_px > 0 else (dip_note or '<div class="muted">No target set</div>'))
+    )
+    held_cell = (
+        f"<div>{_inr(r['held_val'])} ({r['held_qty']} sh)</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
+        if r["held_qty"] > 0 else f"<div>Not held</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
+    )
+    pillars = qe.get("pillars") or []
+    sym_js = _e(json.dumps(sym))
+    pillars_html = "".join(
+        f'<button type="button" class="sig-pill" title="Click to explain: {_e(pl)}" onclick="explainOppIps({sym_js}, {_e(json.dumps(str(pl)))})">{_e(pl)} ⓘ</button>'
+        for pl in pillars
+    )
+    q_axis_lbl = "Liquidity Score" if r.get("is_etf") else "Quality"
+    q_cls = "sig-pill-good" if (qual is not None and qual >= 65) else ("sig-pill-warn" if (qual is not None and qual < 45) else "")
+    t_cls = "sig-pill-good" if "IMPROVING" in str(traj).upper() or "PASSIVE" in str(traj).upper() else ("sig-pill-warn" if "STRUCTURAL" in str(traj).upper() or "INSUFFICIENT" in str(traj).upper() else "")
+    v_cls = "sig-pill-good" if any(k in str(val_lbl).upper() for k in ("FAIR", "ATTRACTIVE")) else ("sig-pill-warn" if any(k in str(val_lbl).upper() for k in ("RICH", "PEAK", "NEGEPS")) else "")
+    cov_cls = "sig-pill-warn" if (cov is not None and cov < 55) else ""
+    axes_html = (
+        f'<div class="sig-pills" style="margin-bottom:4px">'
+        f'<button type="button" class="sig-pill {q_cls}" title="Explain Axis 1 ({q_axis_lbl})" onclick="explainOppIps({sym_js}, \'QUALITY\')"><strong>{q_axis_lbl}:</strong> {_e(qual if qual is not None else "N/A")}/100 ⓘ</button>'
+        f'<button type="button" class="sig-pill {t_cls}" title="Explain Axis 2 (Trajectory)" onclick="explainOppIps({sym_js}, \'TRAJECTORY\')"><strong>Trajectory:</strong> {_e(traj)} ⓘ</button>'
+        f'<button type="button" class="sig-pill {v_cls}" title="Explain Axis 3 (Valuation)" onclick="explainOppIps({sym_js}, \'VALUATION\')"><strong>Valuation:</strong> {_e(val_lbl)} ⓘ</button>'
+        f'<button type="button" class="sig-pill {cov_cls}" title="Explain Data Coverage Gate" onclick="explainOppIps({sym_js}, \'COVERAGE\')">Cov {_e(cov)}% ⓘ</button>'
+        f'</div>'
+        f'<div class="sig-pills">{pillars_html}</div>'
+        f'<div style="margin-top:4px"><button type="button" class="study-jump" onclick="explainOppIps({sym_js}, \'ALL\')">What these scores mean ⓘ</button></div>'
+    )
+    opp_ips_map.setdefault(sym, {
+        "symbol": sym,
+        "company_name": str(r.get("company_name") or sym),
+        "is_etf": bool(r.get("is_etf")),
+        "opp_call": str(r.get("opp_call") or ""),
+        "opp_kind": str(okind or ""),
+        "score": score,
+        "quality_score": qual,
+        "trajectory": str(traj),
+        "valuation_label": str(val_lbl),
+        "coverage_pct": cov,
+        "pillars": [str(pl) for pl in pillars],
+        "consistency": str(qe.get("consistency") or ""),
+        "cmp": cmp_px,
+        "target_price": tgt_px,
+        "mos_pct": mos,
+        "held_val": float(r.get("held_val") or 0.0),
+        "cap_room": float(r.get("cap_room") or 0.0),
+        "sig_summary": str(r.get("sig_summary") or ""),
+    })
+    ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
+    repl_qty = max(1, int(min(25000.0, float(r.get("cap_room") or 25000.0)) // cmp_px)) if (okind == "WATCH" and (score or 0) >= 68 and cmp_px > 0) else 0
+    buy_btn = (
+        _broker_action_buttons("Zerodha", sym, "BUY", r["buy_qty"], cmp_px, label=f"Kite BUY {r['buy_qty']}")
+        if r.get("buy_qty", 0) > 0
+        else (
+            f'<div class="muted" style="font-size:11px;margin-bottom:4px">Replacement size: ~<strong>{repl_qty} sh</strong> (Rs. 25k via exits)</div>'
+            + _broker_action_buttons("Zerodha", sym, "BUY", repl_qty, cmp_px, label=f"Kite Replace {repl_qty}")
+            if repl_qty > 0 else ""
+        )
+    )
+    v_obj = verif_map.get(sym)
+    opp_sym_html = _render_stock_title(
+        sym,
+        company_name=r.get("company_name", ""),
+        broker_symbol=r.get("broker_symbol", ""),
+        isin=r.get("isin", ""),
+        subtitle=r.get("thesis") or "-",
+    )
+    opp_call_lbl = f"{r['opp_call']} ({score}/100)"
+    if is_scan_row:
+        in_wl = bool(r.get("in_watchlist"))
+        act_html = (
+            '<span class="badge badge-hold">In Watchlist ✓</span>'
+            if in_wl else
+            f'<button type="button" class="btn-xs btn-coin" onclick="quickAddWatchlist({sym_js}, {cmp_px:.2f}, {_e(json.dumps(r.get("thesis") or ""))})">+ Add to Watchlist</button>'
+        )
+        ctrl_html = f'{buy_btn}<div class="action-btns" style="margin-top:6px">{act_html}</div>'
+    else:
+        ctrl_html = (
+            f'{buy_btn}<div class="action-btns" style="margin-top:6px">'
+            f'<button type="button" class="btn-xs btn-coin" onclick="verifyWatchlistSym({sym_js}, this)">{"AI Re-check" if v_obj else "Run AI Audit"}</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="removeWatchlistSym({sym_js})">Remove</button>'
+            f'</div>'
+        )
+    return (
+        f'<tr class="{"scan-row" if is_scan_row else "opp-row"}" data-symbol="{_e(sym)}" data-kind="{_e(okind)}">'
+        f'<td>{opp_sym_html}</td>'
+        f'<td>{px_cell}</td>'
+        f'<td>{held_cell}</td>'
+        f'<td><button type="button" style="background:none;border:none;padding:0;cursor:pointer" title="Click to explain {_e(opp_call_lbl)}" onclick="explainOppIps({sym_js}, \'ALL\')">{_badge_for_action(badge_kind, opp_call_lbl)}</button></td>'
+        f'<td>{axes_html}{ai_chip}</td>'
+        f'<td>{ctrl_html}</td>'
+        f'</tr>'
+    )
+
+
 def render_opportunities_page(data: dict) -> str:
-    """Page 6: Watchlist & New Investment Opportunities Screener with 3-axis IPS scoring."""
+    """Page 6: Watchlist & NSE Market Scan Screener (Step 1) feeding Tab 7 (Step 2)."""
     opp = data.get("opportunities") or {}
     ref_date = opp.get("ref_date") or data["summary"]["ref_date"]
     items = opp.get("items") or []
+    etf_scan = opp.get("etf_market_scan") or []
+    stock_scan = opp.get("stock_market_scan") or []
+    qual_stocks = opp.get("qualified_buy_stocks") or []
+    scan_at = str(opp.get("market_scan_at") or "").strip()
     verif_map = (data.get("stocks") or {}).get("verifications") or {}
     wl_llm_opts = _render_llm_selector_options(data.get("llm"))
 
-    rows_html: list[str] = []
     opp_ips_map: dict[str, dict] = {}
-    for r in items:
-        sym = r["symbol"]
-        qe = r.get("quant_eval") or {}
-        score = qe.get("score")
-        cov = qe.get("coverage_pct")
-        qual = qe.get("quality_score")
-        traj = qe.get("trajectory", "N/A")
-        val_lbl = qe.get("valuation_label", "Valuation N/A")
-        okind = r["opp_kind"]
-        badge_kind = "INVEST" if okind == "BUY" else ("HOLD" if okind == "HOLD" else ("SELL" if okind == "AVOID" else "TRIM"))
+    rows_html = [_build_opp_stock_row(r, verif_map, opp_ips_map, is_scan_row=False) for r in items]
+    scan_stock_rows_html = [_build_opp_stock_row(r, verif_map, opp_ips_map, is_scan_row=True) for r in stock_scan]
 
-        cmp_px = float(r.get("cmp") or 0.0)
-        tgt_px = float(r.get("target_price") or 0.0)
-        mos = r.get("mos_pct")
-        mos_str = f" ({mos:+.1f}% vs target)" if mos is not None else ""
-        px_cell = (
-            f"<div><strong>{_inr(cmp_px)}</strong></div>"
-            + (f'<div class="muted">Target: {_inr(tgt_px)}{_e(mos_str)}</div>' if tgt_px > 0 else '<div class="muted">No target set</div>')
+    etf_scan_rows_html: list[str] = []
+    etf_pass_cnt = 0
+    for e in etf_scan:
+        if e.get("gate_ok"):
+            etf_pass_cnt += 1
+        ltp_e = float(e.get("ltp") or 0.0)
+        inav_e = e.get("inav")
+        prem_e = e.get("premium_pct")
+        trd_e = e.get("turnover_cr")
+        chg1y = e.get("chg_365d")
+        in_wl_e = bool(e.get("in_watchlist"))
+        sym_e = str(e["symbol"])
+        sym_e_js = _e(json.dumps(sym_e))
+        gate_badge = _badge_for_action("INVEST" if e.get("gate_ok") else "SELL", str(e.get("gate_note") or ""))
+        wl_btn_e = (
+            '<span class="badge badge-hold">In Watchlist ✓</span>'
+            if in_wl_e else
+            f'<button type="button" class="btn-xs btn-coin" onclick="quickAddWatchlist({sym_e_js}, 0, {_e(json.dumps(e.get("category") or "NSE ETF Scan"))})">+ Watchlist</button>'
         )
-        held_cell = (
-            f"<div>{_inr(r['held_val'])} ({r['held_qty']} sh)</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
-            if r["held_qty"] > 0 else f"<div>Not held</div><div class='muted'>8% Room: {_inr(r['cap_room'])}</div>"
-        )
-        pillars = qe.get("pillars") or []
-        pillars_html = "".join(
-            f'<button type="button" class="sig-pill" title="Click to explain: {_e(pl)}" onclick="explainOppIps({_e(json.dumps(sym))}, {_e(json.dumps(str(pl)))})">{_e(pl)} ⓘ</button>'
-            for pl in pillars
-        )
-        q_axis_lbl = "Liquidity Score" if r.get("is_etf") else "Quality"
-        q_cls = "sig-pill-good" if (qual is not None and qual >= 65) else ("sig-pill-warn" if (qual is not None and qual < 45) else "")
-        t_cls = "sig-pill-good" if "IMPROVING" in str(traj).upper() or "PASSIVE" in str(traj).upper() else ("sig-pill-warn" if "STRUCTURAL" in str(traj).upper() or "INSUFFICIENT" in str(traj).upper() else "")
-        v_cls = "sig-pill-good" if any(k in str(val_lbl).upper() for k in ("FAIR", "ATTRACTIVE")) else ("sig-pill-warn" if any(k in str(val_lbl).upper() for k in ("RICH", "PEAK", "NEGEPS")) else "")
-        cov_cls = "sig-pill-warn" if (cov is not None and cov < 55) else ""
-        sym_js = _e(json.dumps(sym))
-        axes_html = (
-            f'<div class="sig-pills" style="margin-bottom:4px">'
-            f'<button type="button" class="sig-pill {q_cls}" title="Explain Axis 1 ({q_axis_lbl})" onclick="explainOppIps({sym_js}, \'QUALITY\')"><strong>{q_axis_lbl}:</strong> {_e(qual if qual is not None else "N/A")}/100 ⓘ</button>'
-            f'<button type="button" class="sig-pill {t_cls}" title="Explain Axis 2 (Trajectory)" onclick="explainOppIps({sym_js}, \'TRAJECTORY\')"><strong>Trajectory:</strong> {_e(traj)} ⓘ</button>'
-            f'<button type="button" class="sig-pill {v_cls}" title="Explain Axis 3 (Valuation)" onclick="explainOppIps({sym_js}, \'VALUATION\')"><strong>Valuation:</strong> {_e(val_lbl)} ⓘ</button>'
-            f'<button type="button" class="sig-pill {cov_cls}" title="Explain Data Coverage Gate" onclick="explainOppIps({sym_js}, \'COVERAGE\')">Cov {_e(cov)}% ⓘ</button>'
-            f'</div>'
-            f'<div class="sig-pills">{pillars_html}</div>'
-            f'<div style="margin-top:4px"><button type="button" class="study-jump" onclick="explainOppIps({sym_js}, \'ALL\')">What these scores mean ⓘ</button></div>'
-        )
-        opp_ips_map[sym] = {
-            "symbol": sym,
-            "company_name": str(r.get("company_name") or sym),
-            "is_etf": bool(r.get("is_etf")),
-            "opp_call": str(r.get("opp_call") or ""),
-            "opp_kind": str(okind or ""),
-            "score": score,
-            "quality_score": qual,
-            "trajectory": str(traj),
-            "valuation_label": str(val_lbl),
-            "coverage_pct": cov,
-            "pillars": [str(pl) for pl in pillars],
-            "consistency": str(qe.get("consistency") or ""),
-            "cmp": cmp_px,
-            "target_price": tgt_px,
-            "mos_pct": mos,
-            "held_val": float(r.get("held_val") or 0.0),
-            "cap_room": float(r.get("cap_room") or 0.0),
-            "sig_summary": str(r.get("sig_summary") or ""),
-        }
-        ai_chip = _render_ai_gist_chip(r.get("ai_verdict"), sym)
-        repl_qty = max(1, int(min(25000.0, float(r.get("cap_room") or 25000.0)) // cmp_px)) if (okind == "WATCH" and score >= 68 and cmp_px > 0) else 0
-        buy_btn = (
-            _broker_action_buttons("Zerodha", sym, "BUY", r["buy_qty"], cmp_px, label=f"Kite BUY {r['buy_qty']}")
-            if r.get("buy_qty", 0) > 0
-            else (
-                f'<div class="muted" style="font-size:11px;margin-bottom:4px">Replacement size: ~<strong>{repl_qty} sh</strong> (Rs. 25k via exits)</div>'
-                + _broker_action_buttons("Zerodha", sym, "BUY", repl_qty, cmp_px, label=f"Kite Replace {repl_qty}")
-                if repl_qty > 0 else ""
-            )
-        )
-        v_obj = verif_map.get(sym)
-        opp_sym_html = _render_stock_title(
-            sym,
-            company_name=r.get("company_name", ""),
-            broker_symbol=r.get("broker_symbol", ""),
-            isin=r.get("isin", ""),
-            subtitle=r["thesis"] or "-",
-        )
-        opp_call_lbl = f"{r['opp_call']} ({score}/100)"
-        rows_html.append(
-            f'<tr class="opp-row" data-symbol="{_e(sym)}" data-kind="{_e(okind)}">'
-            f'<td>{opp_sym_html}</td>'
-            f'<td>{px_cell}</td>'
-            f'<td>{held_cell}</td>'
-            f'<td><button type="button" style="background:none;border:none;padding:0;cursor:pointer" title="Click to explain { _e(opp_call_lbl) }" onclick="explainOppIps({sym_js}, \'ALL\')">{_badge_for_action(badge_kind, opp_call_lbl)}</button></td>'
-            f'<td>{axes_html}{ai_chip}</td>'
-            f'<td>{buy_btn}<div class="action-btns" style="margin-top:6px">'
-            f'<button type="button" class="btn-xs btn-coin" onclick="verifyWatchlistSym(\'{_e(sym)}\', this)">{"AI Re-check" if v_obj else "Run AI Audit"}</button>'
-            f'<button type="button" class="btn-xs btn-copy" onclick="removeWatchlistSym(\'{_e(sym)}\')">Remove</button>'
-            f'</div></td>'
+        etf_scan_rows_html.append(
+            f'<tr>'
+            f'<td><strong>{_e(sym_e)}</strong><div class="muted">{_e(e.get("name", ""))}</div></td>'
+            f'<td><span class="badge badge-neutral">{_e(e.get("category", ""))}</span></td>'
+            f'<td class="num"><strong>Rs. {ltp_e:,.2f}</strong><div class="muted">{f"iNAV Rs. {float(inav_e):,.2f}" if inav_e else "-"}</div></td>'
+            f'<td class="num">{"-" if prem_e is None else f"{prem_e:+.2f}%"}</td>'
+            f'<td class="num">{"-" if trd_e is None else f"Rs. {float(trd_e):,.1f} Cr/d"}</td>'
+            f'<td class="num">{"-" if chg1y is None else f"{float(chg1y):+.1f}%"}</td>'
+            f'<td>{gate_badge}<div style="margin-top:4px">{wl_btn_e}</div></td>'
             f'</tr>'
         )
 
     cap_note = (
-        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>Why New Direct BUYs Are Paused (IPS Stock Cap):</strong> You hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities vs the <strong>15–20</strong> IPS limit. Strong existing core holdings below the 8% cap qualify for <strong>BUY / ACCUMULATE</strong>, liquid passive <strong>ETFs</strong> below qualify immediately for <strong>Post-Sell Redeployment</strong>, and new single stocks scoring &ge; 68 show as <strong>WATCH (IPS &gt;20 Stock Cap)</strong>.</div>'
+        f'<div class="alert-item alert-warn" style="margin-bottom:14px"><strong>Why New Direct BUYs Are Paused (IPS Stock Cap):</strong> You hold <strong>{opp.get("unique_eq_count", 0)}</strong> unique Direct Equities vs the <strong>15–20</strong> IPS limit. Strong existing core holdings below the 8% cap qualify for <strong>BUY / ACCUMULATE</strong>, liquid passive <strong>ETFs</strong> feed directly into Tab 7, and new single stocks scoring &ge; 68 show as <strong>WATCH (IPS &gt;20 Stock Cap)</strong>.</div>'
         if opp.get("stock_cap_alert") else ""
     )
 
     redeploy = opp.get("redeploy_plan") or {}
-    redeploy_buckets = redeploy.get("buckets") or []
-    re_rows_list: list[str] = []
-    for b in redeploy_buckets:
-        ltp_b = float(b.get("ltp") or 0.0)
-        inav_b = b.get("inav")
-        prem_b = b.get("premium_pct")
-        trd_b = b.get("turnover_cr")
-        px_b_html = (
-            f"<div><strong>{_inr(ltp_b)}</strong></div>"
-            + (f'<div class="muted">iNAV Rs. {float(inav_b):,.2f} ({prem_b:+.2f}%)</div>' if inav_b and prem_b is not None else '<div class="muted">Check iNAV on NSE</div>')
-            if ltp_b > 0 else '<div class="muted">Click Refresh Watchlist</div>'
-        )
-        trd_html = (
-            f"<strong>Rs. {float(trd_b):,.1f} Cr/d</strong>"
-            + (f'<div class="muted">1Y {float(b["chg_365d"]):+.1f}%</div>' if b.get("chg_365d") is not None else "")
-            if trd_b is not None else '<span class="muted">-</span>'
-        )
-        b_qty = int(b.get("buy_qty") or 0)
-        exec_b = (
-            _broker_action_buttons("Zerodha", b["symbol"], "BUY", b_qty, ltp_b, label=f"Kite BUY {b_qty}")
-            if b_qty > 0 else '<span class="muted">Refresh prices for Qty</span>'
-        )
-        re_rows_list.append(
-            f'<tr>'
-            f'<td><strong>{_e(b["symbol"])}</strong><div class="muted">{_e(b["name"])} · {_e(b["role"])}</div></td>'
-            f'<td>{px_b_html}</td>'
-            f'<td class="num">{trd_html}</td>'
-            f'<td class="num"><strong>{b["alloc_pct"]}%</strong></td>'
-            f'<td class="num"><strong>{_inr(b["target_amt"])}</strong></td>'
-            f'<td>{exec_b}</td>'
-            f'</tr>'
-        )
     re_budget = float(redeploy.get("planning_budget") or 0.0)
-    re_sub = (
-        f'Based on ~<strong>{_inr(redeploy.get("sell_proceeds_est", 0))}</strong> estimated SELL/TRIM proceeds'
-        if not redeploy.get("is_sample_budget")
-        else f'Sample split per <strong>{_inr(re_budget)}</strong> freed after sells'
-    )
-    eq_tilt = (
-        f'Effective Equity is <strong>{redeploy.get("actual_eq_pct")}%</strong> vs <strong>{redeploy.get("target_eq_pct")}%</strong> target — tilts <strong>35% Liquid Cash ETF + 65% Core Index ETFs</strong>.'
-        if redeploy.get("eq_overweight")
-        else 'Balanced 85% Core Index ETFs + 15% Liquid Cash ETF split.'
-    )
-    redeploy_card = f"""
-    <section id="etf-redeploy" class="card">
-      <div class="card-header">
+    qual_names = ", ".join(q["symbol"] for q in qual_stocks[:5]) or "None yet"
+    funnel_card = f"""
+    <section id="etf-redeploy" class="card" style="border-left:4px solid var(--accent)">
+      <div class="card-header" style="margin-bottom:0">
         <div>
-          <h2 class="card-title">Post-Sell ETF Redeployment Plan (After Executing SELLs / TRIMs)</h2>
-          <p class="card-sub">{re_sub} · {eq_tilt} Always use <strong>LIMIT orders</strong> near iNAV; avoid <code>MAFANG</code>/<code>MON100</code> (rich premiums), extra <code>GOLDBEES</code>, and <code>BANKBEES</code> (banking overweight).</p>
+          <h2 class="card-title">Step 1 → Step 2 One-Direction Execution Flow (No Double-Counting)</h2>
+          <p class="card-sub">This page screens <strong>what qualifies</strong> (ETFs by NSE iNAV &amp; turnover + Stocks by 3-Axis IPS score). Your entire <strong>{_inr(re_budget)}</strong> Stock Exit pool + <strong>Monthly SIPs</strong> are sized cleanly once inside <strong>Tab 7</strong>. Currently feeding Tab 7: <strong>{etf_pass_cnt}</strong> liquid NSE ETFs + <strong>{len(qual_stocks)}</strong> qualified BUY stocks ({_e(qual_names)}).</p>
         </div>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Recommended ETF &amp; Role</th><th>LTP &amp; iNAV Prem</th><th class="num">NSE Turnover</th><th class="num">Alloc %</th><th class="num">Target Amount</th><th>Limit Buy on Zerodha</th></tr></thead>
-          <tbody>{''.join(re_rows_list)}</tbody>
-        </table>
+        <a href="/sip-plan#sip-one-time-buy" class="btn btn-primary">Step 2: Execute One-Time &amp; SIP Plan in Tab 7 →</a>
       </div>
     </section>
     """
@@ -5272,7 +5368,7 @@ def render_opportunities_page(data: dict) -> str:
       <div>
         <script id="opp-ips-map" type="application/json">{_json_script_safe(opp_ips_map)}</script>
         <h1 class="page-title">6. Watchlist &amp; Investment Opportunities</h1>
-        <p class="page-sub">Screen candidate stocks using the 3-axis IPS engine, concentration cap (&le; 8% net worth), and margin of safety vs. target buy price.</p>
+        <p class="page-sub">Step 1 of 2 — Screen Watchlist &amp; live NSE Market Scan candidates (3-Axis IPS, &le; 8% cap, iNAV spread); qualified picks feed straight into Tab 7 execution.</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         <label class="muted" style="font-size:12px;display:flex;align-items:center;gap:6px">
@@ -5282,19 +5378,21 @@ def render_opportunities_page(data: dict) -> str:
           </select>
         </label>
         <a href="/settings#llm-providers" class="btn btn-outline">Configure LLMs ↗</a>
+        <button type="button" class="btn btn-dark" onclick="scanMarketOpportunities(this)">Scan Market (ETFs + Nifty 50)</button>
         <button type="button" class="btn btn-primary" onclick="refreshWatchlist(this)">Refresh Watchlist Metrics</button>
+        <a href="/sip-plan" class="btn btn-outline">Step 2: SIP &amp; Kids Plan →</a>
       </div>
     </div>
 
     <section class="kpi-grid">
       <div class="kpi-card"><div class="kpi-label">Watchlist Symbols</div><div class="kpi-val">{len(items)}</div><div class="kpi-note">Saved in config/watchlist.json</div></div>
-      <div class="kpi-card"><div class="kpi-label">Buy / Accumulate Ready</div><div class="kpi-val pos">{opp.get("buy_count", 0)}</div><div class="kpi-note">Score &ge; 68 &amp; within target/cap</div></div>
-      <div class="kpi-card"><div class="kpi-label">Watch / Wait For Dip</div><div class="kpi-val">{opp.get("watch_count", 0)}</div><div class="kpi-note">Good quality; wait for valuation/slots</div></div>
+      <div class="kpi-card"><div class="kpi-label">Buy / Accumulate Ready</div><div class="kpi-val pos">{opp.get("buy_count", 0)}</div><div class="kpi-note">Feeds Tab 7 Satellite Sleeve ({len(qual_stocks)} total w/ scan)</div></div>
+      <div class="kpi-card"><div class="kpi-label">Market Scan ETFs Passed</div><div class="kpi-val pos">{etf_pass_cnt}</div><div class="kpi-note">{len(stock_scan)} Nifty 50 dips scanned{f" ({_e(scan_at)})" if scan_at else ""}</div></div>
       <div class="kpi-card"><div class="kpi-label">Direct Stock Count</div><div class="kpi-val">{opp.get("unique_eq_count", 0)} / 20</div><div class="kpi-note">IPS single-portfolio target: 15–20</div></div>
     </section>
 
     {cap_note}
-    {redeploy_card}
+    {funnel_card}
 
     <section class="card">
       <div class="card-header"><h2 class="card-title">Add or Update Watchlist Candidate</h2></div>
@@ -5309,7 +5407,7 @@ def render_opportunities_page(data: dict) -> str:
     <section id="scored-opportunities" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">Scored Opportunities</h2>
+          <h2 class="card-title">Scored Opportunities (Your Watchlist)</h2>
           <p class="card-sub">Click any score pill, pillar badge, or <strong>What these scores mean ⓘ</strong> below to open a detailed popup explaining Quality, Trajectory, Valuation, and Coverage weights.</p>
         </div>
         <button type="button" class="btn btn-outline" onclick="explainOppIps('__LEGEND__', 'LEGEND')">How 3-Axis IPS Scoring Works ⓘ</button>
@@ -5318,6 +5416,29 @@ def render_opportunities_page(data: dict) -> str:
         <table>
           <thead><tr><th>Symbol &amp; Thesis</th><th>Price &amp; Target</th><th>Held &amp; 8% Cap</th><th>Opportunity Call</th><th><button type="button" class="th-jump" onclick="explainOppIps('__LEGEND__', 'LEGEND')">3-Axis IPS Breakdown ⓘ</button></th><th>Actions</th></tr></thead>
           <tbody>{''.join(rows_html) or '<tr><td colspan="6" class="muted">Watchlist is empty. Add a symbol above.</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="market-scan" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Market Scan: Live NSE ETF iNAV Gate &amp; Nifty 50 Quality Dips</h2>
+          <p class="card-sub">Feeds qualified ETFs and dip stocks into Tab 7 without needing manual tracking{f" · Last Nifty 50 scan: <strong>{_e(scan_at)}</strong>" if scan_at else " · Click <strong>Scan Market (ETFs + Nifty 50)</strong> above to populate Nifty 50 dips"}.</p>
+        </div>
+      </div>
+      <h3 style="margin:4px 0 8px;font-size:14.5px">NSE ETF Liquidity &amp; iNAV Scan ({len(etf_scan)} ETFs)</h3>
+      <div class="table-wrap" style="margin-bottom:16px">
+        <table>
+          <thead><tr><th>NSE ETF &amp; Underlying</th><th>Category</th><th class="num">LTP &amp; iNAV</th><th class="num">Prem / Disc</th><th class="num">NSE Turnover</th><th class="num">1Y Return</th><th>Tab 7 Gate &amp; Watchlist</th></tr></thead>
+          <tbody>{''.join(etf_scan_rows_html) or '<tr><td colspan="7" class="muted">No cached NSE ETFs yet. Click Scan Market above.</td></tr>'}</tbody>
+        </table>
+      </div>
+      <h3 style="margin:0 0 8px;font-size:14.5px">Nifty 50 Quality Dip Scan ({len(stock_scan)} Candidates · Steepest 52W Discounts)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Symbol &amp; Dip</th><th>Price &amp; 52W Delta</th><th>Held &amp; 8% Cap</th><th>Opportunity Call</th><th>3-Axis IPS Breakdown</th><th>Watchlist / Order</th></tr></thead>
+          <tbody>{''.join(scan_stock_rows_html) or '<tr><td colspan="6" class="muted">No Nifty 50 market scan cached yet. Click Scan Market (ETFs + Nifty 50) above to pull top index dips and score them.</td></tr>'}</tbody>
         </table>
       </div>
     </section>
@@ -5559,6 +5680,45 @@ def render_opportunities_page(data: dict) -> str:
       } catch (err) {
         showToast('AI error: ' + err.message, 5000);
         if (btn) { btn.disabled = false; btn.textContent = 'Run AI Audit'; }
+      }
+    }
+
+    async function scanMarketOpportunities(btn) {
+      if (window.__mktScanBusy) return;
+      window.__mktScanBusy = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Scanning NSE Market...'; }
+      try {
+        const res = await fetch('/api/watchlist/scan?async=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Market scan failed');
+        if (out.status === 'running' && out.job_id) {
+          await _pollRefreshJob(out.job_id, btn, 'Scan Market (ETFs + Nifty 50)', (r) => {
+            showToast('Scanned ' + (r.etf_count || 0) + ' NSE ETFs & ' + (r.stocks_scanned || 0) + ' Nifty 50 dips.');
+          });
+        } else {
+          showToast('Scanned ' + (out.etf_count || 0) + ' NSE ETFs & ' + (out.stocks_scanned || 0) + ' Nifty 50 dips.');
+        }
+        setTimeout(() => window.location.reload(), 400);
+      } catch (err) {
+        showToast('Market scan error: ' + err.message, 5000);
+        window.__mktScanBusy = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Scan Market (ETFs + Nifty 50)'; }
+      }
+    }
+
+    async function quickAddWatchlist(symbol, targetPrice, thesis) {
+      try {
+        const res = await fetch('/api/watchlist', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'add', symbol, target_price: Number(targetPrice || 0), thesis: String(thesis || '') }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Failed to add');
+        showToast('Added ' + symbol + ' to Watchlist (now feeds Tab 7).');
+        setTimeout(() => window.location.reload(), 350);
+      } catch (err) {
+        showToast('Add error: ' + err.message, 5000);
       }
     }
     """

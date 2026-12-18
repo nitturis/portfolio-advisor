@@ -658,3 +658,58 @@ def assess_stock_signal(fund: dict | None, is_loss: bool, is_micro: bool) -> dic
         "verdict": verdict,
         "summary": " | ".join(tags) if tags else "Limited NSE metrics",
     }
+
+
+def fetch_nse_index_constituents(
+    index_name: str = "NIFTY 50",
+    raw_json_text: str | None = None,
+    session: NseSession | None = None,
+) -> list[dict]:
+    """Fetch live NSE index constituents sorted by steepest discount from 52W High."""
+    if raw_json_text is None:
+        sess = session or NseSession()
+        q = urllib.parse.quote(index_name)
+        raw_json_text = sess.get_text(
+            f"https://www.nseindia.com/api/equity-stockIndices?index={q}",
+            referer="https://www.nseindia.com/market-data/live-equity-market",
+        )
+    payload = json.loads(raw_json_text or "{}")
+    rows = payload.get("data") or []
+    idx_upper = index_name.strip().upper()
+    out: list[dict] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        sym = str(r.get("symbol") or "").strip().upper()
+        if not sym or sym == idx_upper:
+            continue
+        try:
+            ltp = float(r.get("lastPrice") or 0.0)
+        except (TypeError, ValueError):
+            ltp = 0.0
+        try:
+            hi_52 = float(r.get("yearHigh") or 0.0)
+        except (TypeError, ValueError):
+            hi_52 = 0.0
+        try:
+            lo_52 = float(r.get("yearLow") or 0.0)
+        except (TypeError, ValueError):
+            lo_52 = 0.0
+        try:
+            chg_365d = float(r.get("perChange365d")) if r.get("perChange365d") not in (None, "", "-") else None
+        except (TypeError, ValueError):
+            chg_365d = None
+        pct_from_hi = round((ltp - hi_52) / hi_52 * 100.0, 2) if (ltp > 0 and hi_52 > 0) else None
+        meta = r.get("meta") if isinstance(r.get("meta"), dict) else {}
+        out.append({
+            "symbol": sym,
+            "company_name": str(meta.get("companyName") or r.get("companyName") or sym).strip(),
+            "industry": str(meta.get("industry") or "").strip(),
+            "last_price": round(ltp, 2) if ltp > 0 else 0.0,
+            "year_high": round(hi_52, 2) if hi_52 > 0 else 0.0,
+            "year_low": round(lo_52, 2) if lo_52 > 0 else 0.0,
+            "pct_from_52w_high": pct_from_hi,
+            "per_change_365d": round(chg_365d, 2) if chg_365d is not None else None,
+        })
+    out.sort(key=lambda x: (x["pct_from_52w_high"] if x["pct_from_52w_high"] is not None else 999.0, x["symbol"]))
+    return out

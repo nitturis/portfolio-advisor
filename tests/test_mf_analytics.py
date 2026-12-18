@@ -185,6 +185,48 @@ class MfAnalyticsTests(unittest.TestCase):
         self.assertLessEqual(ot["planned_rs"], ot["planning_budget"])
         self.assertTrue(ot["items"])
         self.assertEqual(ot["goal_summary"][0]["label"], "Child 1 Undergrad Education")
+
+        # Verify Tab 6 -> Tab 7 ETF iNAV Gate + 15% Watchlist Satellite Sleeve
+        gated_liq = {
+            "NIFTYBEES": {"ltp": 294.4, "inav": 292.9, "premium_pct": 0.51, "turnover_cr": 150.0, "status": "LIQUID"},
+            "MID150BEES": {"ltp": 250.0, "inav": 240.0, "premium_pct": 4.17, "turnover_cr": 8.0, "status": "RICH PREMIUM"},
+            "JUNIORBEES": {"ltp": 720.0, "inav": 718.0, "premium_pct": 0.28, "turnover_cr": 40.0, "status": "LIQUID"},
+            "LIQUIDCASE": {"ltp": 110.5, "inav": 110.4, "premium_pct": 0.09, "turnover_cr": 180.0, "status": "LIQUID"},
+        }
+        mf_gated = build_mutual_funds_data(
+            holdings,
+            {
+                "investor": {"monthly_surplus": 50000, "one_time_satellite_pct": 15},
+                "goals": [
+                    {"id": "k1", "label": "Child 1 Undergrad Education", "target_year": 2038, "target_amount_today": 2500000, "inflation_pct": 8, "priority": 1, "assigned_corpus": 0, "preferred_fund": ""},
+                ],
+            },
+            date(2026, 12, 17),
+            etf_liquidity=gated_liq,
+            price_map={"NIFTYBEES": 294.4, "MID150BEES": 250.0, "JUNIORBEES": 720.0, "LIQUIDCASE": 110.5},
+            sell_proceeds_est=200000.0,
+            opportunities={
+                "qualified_buy_stocks": [
+                    {
+                        "symbol": "HDFCBANK",
+                        "company_name": "HDFC Bank Ltd",
+                        "source": "Watchlist",
+                        "opp_kind": "BUY",
+                        "opp_call": "BUY / ACCUMULATE",
+                        "cmp": 1750.0,
+                        "cap_room": 100000.0,
+                        "quant_eval": {"score": 86},
+                    }
+                ]
+            },
+        )
+        ot_g = mf_gated["sip_plan"]["one_time_plan"]
+        self.assertEqual(ot_g["satellite_pct"], 15.0)
+        self.assertEqual(ot_g["satellite_items"][0]["symbol"], "HDFCBANK")
+        self.assertGreater(ot_g["satellite_planned_rs"], 25000.0)
+        self.assertLessEqual(ot_g["planned_rs"], ot_g["planning_budget"])
+        self.assertFalse(any(it["instrument"] == "MID150BEES" for it in ot_g["items"]))
+        self.assertTrue(any("GATED" in str(it.get("gate_status") or "") for it in ot_g["items"]))
         self.assertEqual(mf_data["passive_audit"]["switch_to_index_count"], 1)
         self.assertGreater(mf_data["passive_audit"]["passive_core_pct"], 70.0)
         self.assertEqual(len(mf_data["passive_audit"]["etf_checks"]), 2)

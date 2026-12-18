@@ -284,7 +284,9 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("A.1 Goal-by-Goal Monthly SIP Deployment", page7)
         self.assertIn("A.2 Consolidated Monthly Order Schedule", page7)
         self.assertIn("B.1 Kids Corpus Boost Summary", page7)
-        self.assertIn("B.2 Exact One-Time Buy Orders", page7)
+        self.assertIn("B.2 Exact Kids Horizon Buy Orders", page7)
+        self.assertIn("B.3 Watchlist &amp; Market-Scan Satellite", page7)
+        self.assertIn("setOneTimeSplit(", page7)
         self.assertIn("C. Existing Stock &amp; Mutual Fund SIP Audit", page7)
         self.assertIn('id="mf-existing-sips"', page7)
         self.assertIn("openC3SipFilter('STOP_PAUSE')", page7)
@@ -297,10 +299,10 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("filterDematEtfs(", page7)
         self.assertLess(
             page7.index("A. Monthly SIP Deployment"),
-            page7.index("B. One-Time Kids Target Lumpsum Buy Plan"),
+            page7.index("B. One-Time Kids Target &amp; Watchlist Lumpsum Plan"),
         )
         self.assertLess(
-            page7.index("B. One-Time Kids Target Lumpsum Buy Plan"),
+            page7.index("B. One-Time Kids Target &amp; Watchlist Lumpsum Plan"),
             page7.index("C. Existing Stock &amp; Mutual Fund SIP Audit"),
         )
         self.assertLess(
@@ -504,10 +506,8 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("6. Opportunities", html)
         self.assertIn("6. Watchlist &amp; Investment Opportunities", html)
         self.assertIn('id="etf-redeploy"', html)
-        self.assertIn("NIFTYBEES", html)
-        self.assertIn("MID150BEES", html)
-        self.assertIn("JUNIORBEES", html)
-        self.assertIn("LIQUIDCASE", html)
+        self.assertIn("Step 1 → Step 2 One-Direction Execution Flow", html)
+        self.assertIn('id="market-scan"', html)
 
         # Add a watchlist symbol via POST /api/watchlist
         add_req = urllib.request.Request(
@@ -537,6 +537,25 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("How 3-Axis IPS Scoring Works", html2)
         self.assertIn("hydrateColumnTooltips", html2)
         self.assertIn("explainColumnHelp", html2)
+        self.assertIn("Step 1 → Step 2 One-Direction Execution Flow", html2)
+        self.assertIn('id="market-scan"', html2)
+        self.assertIn("Scan Market (ETFs + Nifty 50)", html2)
+
+        # Verify POST /api/sip-split updates Tab 7 Watchlist Satellite allocation cleanly
+        split_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/sip-split",
+            data=json.dumps({"satellite_pct": 15}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(split_req) as resp:
+            self.assertEqual(resp.status, 200)
+            s_out = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(s_out["one_time_satellite_pct"], 15.0)
+
+        st_sp, sp_html = self._get("/sip-plan")
+        self.assertEqual(st_sp, 200)
+        self.assertIn("Watchlist", sp_html)
 
         # Remove the symbol via POST /api/watchlist
         rm_req = urllib.request.Request(

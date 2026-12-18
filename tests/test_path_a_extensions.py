@@ -235,6 +235,57 @@ class PathAExtensionsTests(unittest.TestCase):
         self.assertEqual(bmap["NIFTYBEES"]["alloc_pct"], 35)
         self.assertGreater(bmap["NIFTYBEES"]["buy_qty"], 100)
 
+    def test_market_scan_etf_and_nifty50_feed_opportunities(self) -> None:
+        from src.analytics.reports import build_opportunities_data
+        from src.ingest.fundamentals import fetch_nse_index_constituents
+        from src.ingest.mf_analytics import fetch_nse_etf_bulk_map
+
+        raw_idx = """{"data": [
+            {"symbol": "NIFTY 50", "lastPrice": 24500},
+            {"symbol": "DIPSTOCK", "lastPrice": 1000, "yearHigh": 1250, "yearLow": 900, "perChange365d": -8.5, "meta": {"companyName": "Dip Leader Ltd", "industry": "IT"}},
+            {"symbol": "NEARHIGH", "lastPrice": 990, "yearHigh": 1000, "yearLow": 800, "perChange365d": 12.0, "meta": {"companyName": "High Stock Ltd", "industry": "Banks"}}
+        ]}"""
+        cands = fetch_nse_index_constituents("NIFTY 50", raw_json_text=raw_idx)
+        self.assertEqual([c["symbol"] for c in cands], ["DIPSTOCK", "NEARHIGH"])
+        self.assertAlmostEqual(cands[0]["pct_from_52w_high"], -20.0)
+
+        etf_map = fetch_nse_etf_bulk_map(raw_json_text="""{"data": [
+            {"symbol": "NIFTYBEES", "ltP": "294.40", "nav": "292.86", "trdVal": 1600000000, "perChange365d": 1.2, "assets": "Nifty 50"},
+            {"symbol": "MAFANG", "ltP": "240.00", "nav": "160.00", "trdVal": 80000000, "perChange365d": 35.0, "assets": "NYSE FANG+"}
+        ]}""")
+        holdings = pd.DataFrame([{"broker": "Zerodha", "symbol": "DIPSTOCK", "name": "Dip Leader Ltd", "asset_class": "Direct Equity", "qty": 10, "current_value": 10000.0}])
+        fundamentals = {
+            "DIPSTOCK": {
+                "name": "Dip Leader Ltd",
+                "industry": "IT",
+                "last_price": 1000.0,
+                "roce": 24.0,
+                "roe": 22.0,
+                "pe": 20.0,
+                "sector_pe": 28.0,
+                "pct_vs_200dma": -3.0,
+                "pct_from_52w_high": -20.0,
+                "fii_dii_total_pct": 52.0,
+                "sales_5y": 16.0,
+                "profit_5y": 18.0,
+            }
+        }
+        opp = build_opportunities_data(
+            watchlist={"items": []},
+            holdings=holdings,
+            investable_net_worth=1000000.0,
+            ref_date=date(2026, 12, 18),
+            fundamentals=fundamentals,
+            etf_liquidity=etf_map,
+            market_scan={"scanned_at": "2026-12-18 12:00", "candidates": cands},
+        )
+        self.assertTrue(opp["etf_market_scan"])
+        self.assertTrue(opp["stock_market_scan"])
+        by_etf = {e["symbol"]: e for e in opp["etf_market_scan"]}
+        self.assertTrue(by_etf["NIFTYBEES"]["gate_ok"])
+        self.assertFalse(by_etf["MAFANG"]["gate_ok"])
+        self.assertEqual(opp["qualified_buy_stocks"][0]["symbol"], "DIPSTOCK")
+
 
 if __name__ == "__main__":
     unittest.main()
