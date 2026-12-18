@@ -641,22 +641,107 @@ tr.alloc-row.active td { background: #eff6ff; }
 }
 
 @media (max-width: 768px) {
-  .topbar-inner { gap: 8px; padding: 8px 12px; }
-  .nav { order: 3; width: 100%; padding-bottom: 2px; }
+  .topbar { position: static; }
+  .topbar-inner { gap: 8px; padding: 10px 12px; }
+  .nav {
+    order: 3;
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+    overflow-x: visible;
+    padding-top: 4px;
+  }
+  .nav a {
+    text-align: center;
+    padding: 7px 6px;
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .pie-layout { grid-template-columns: 1fr; }
-  .pie-svg { max-width: 190px; }
+  .pie-svg { max-width: 195px; }
   .broker-bar { flex-direction: column; align-items: flex-start; }
   .broker-bar .input-sm { width: 100%; min-width: 0; }
+  .table-wrap { border: none; background: transparent; overflow-x: visible; }
+  table.mob-cards { background: transparent; }
+  table.mob-cards thead { display: none; }
+  table.mob-cards tbody { display: flex; flex-direction: column; gap: 10px; }
+  table.mob-cards tr {
+    display: block;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  table.mob-cards td {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 12px;
+    border-bottom: 1px dashed #e2e8f0;
+    text-align: right;
+    white-space: normal;
+  }
+  table.mob-cards td:last-child { border-bottom: none; }
+  table.mob-cards td:first-child {
+    display: block;
+    background: #f8fafc;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    font-size: 13.5px;
+    padding: 10px 12px;
+  }
+  table.mob-cards td:first-child::before { display: none; content: none; }
+  table.mob-cards td:not(:first-child)::before {
+    content: attr(data-label);
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+    text-align: left;
+    flex: 0 0 auto;
+    max-width: 44%;
+    padding-top: 2px;
+  }
+  table.mob-cards td.mob-block {
+    display: block;
+    text-align: left;
+  }
+  table.mob-cards td.mob-block::before {
+    display: block;
+    max-width: 100%;
+    margin-bottom: 5px;
+  }
+  table.mob-cards td[colspan] {
+    display: block;
+    text-align: center;
+  }
+  table.mob-cards td[colspan]::before { display: none; content: none; }
+  table.mob-cards td input, table.mob-cards td select {
+    width: 100%;
+    min-width: 0;
+    font-size: 14px;
+  }
+  .btn-xs { padding: 6px 10px; font-size: 12px; }
+  .filter-pill { padding: 7px 11px; font-size: 12px; }
 }
 
 @media (max-width: 600px) {
   .container { padding: 12px 10px 44px; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .card { padding: 13px 12px; border-radius: 10px; margin-bottom: 14px; }
-  .btn { padding: 6px 10px; font-size: 12px; }
-  th, td { padding: 7px 8px; font-size: 12px; }
-  .badge { white-space: normal; word-break: break-word; line-height: 1.25; }
+  .btn { padding: 7px 11px; font-size: 12px; }
+  .badge { white-space: normal; word-break: break-word; line-height: 1.25; text-align: left; }
   .toast { left: 12px; right: 12px; bottom: 12px; max-width: none; }
+}
+
+@media (max-width: 480px) {
+  .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 400px) {
@@ -991,6 +1076,32 @@ function _escHtml(s) {
   return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+function hydrateMobileTables(root = document) {
+  (root || document).querySelectorAll('.table-wrap table').forEach(tbl => {
+    const ths = Array.from(tbl.querySelectorAll('thead tr:first-child th'));
+    if (!ths.length) return;
+    const labels = ths.map(th => (th.textContent || '').replace(/\s+/g, ' ').trim());
+    tbl.classList.add('mob-cards');
+    tbl.querySelectorAll('tbody tr').forEach(tr => {
+      const tds = Array.from(tr.children).filter(el => el.tagName === 'TD');
+      tds.forEach((td, idx) => {
+        if (td.hasAttribute('colspan')) return;
+        const lbl = labels[idx] || '';
+        if (lbl && !td.dataset.label) td.dataset.label = lbl;
+        if (idx > 0 && !td.classList.contains('mob-block')) {
+          const isRich = Boolean(
+            td.querySelector('.sig-pills, .sig-explain-box, .kpi-card, .action-btns, input, select, textarea, .alloc-bar-bg')
+            || td.classList.contains('sig')
+            || ((td.textContent || '').trim().length > 48)
+          );
+          if (isRich) td.classList.add('mob-block');
+        }
+      });
+    });
+  });
+}
+
+document.addEventListener('DOMContentLoaded', () => hydrateMobileTables(document));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSignalModal(); });
 """
 
@@ -1561,6 +1672,7 @@ def render_overview_page(data: dict) -> str:
           `<td><a href="${{_escHtml(h)}}" style="text-decoration:none" onclick="event.stopPropagation()">${{_renderSegBadgeJs(it.action_kind, it.rec)}}</a></td>` +
           `</tr>`;
       }}).join('');
+      hydrateMobileTables(tbodyEl.closest('table')?.parentElement || document);
     }}
 
     function focusPieSlice(idx) {{
@@ -3041,7 +3153,7 @@ def render_settings_page(data: dict) -> str:
     <div class="grid-2">
       <section class="card">
         <div class="card-header"><h2 class="card-title">Investor &amp; Tax Settings (Primary PAN)</h2></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px">
           <label class="muted">Name<br><input id="inv-name" class="input-sm" style="width:100%" value="{_e(inv.get('name', ''))}"></label>
           <label class="muted">DOB (YYYY-MM-DD)<br><input id="inv-dob" class="input-sm" style="width:100%" value="{_e(inv.get('dob', '1985-01-01'))}"></label>
           <label class="muted">Retirement Age<br><input id="inv-ret" type="number" class="input-sm" style="width:100%" value="{_e(inv.get('retirement_age', 60))}"></label>
@@ -3067,7 +3179,7 @@ def render_settings_page(data: dict) -> str:
 
       <section class="card">
         <div class="card-header"><h2 class="card-title">Spouse PAN &amp; Govt Fixed Income Balances</h2></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:10px">
           <label class="muted">Spouse Independent Income<br>
             <select id="sp-indep" class="input-sm" style="width:100%">
               <option value="false" {'selected' if not spouse.get('has_independent_income') else ''}>No</option>

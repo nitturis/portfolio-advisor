@@ -169,6 +169,8 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("focusPieSlice", page1)
         self.assertIn('id="seg-detail-tbody"', page1)
         self.assertIn("__SEG_DETAILS", page1)
+        self.assertIn("hydrateMobileTables", page1)
+        self.assertIn("table.mob-cards", page1)
         self.assertIn("kpi-tile-featured", page1)
         self.assertIn("window.location.href='/ai-audit'", page1)
         self.assertIn("/ai-audit?filter=SELL", page1)
