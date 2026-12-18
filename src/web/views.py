@@ -552,6 +552,35 @@ tr:hover td { background: #fafcff; }
 .badge-neutral { background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; }
 .badge-broker-icici { background: #fff7ed; color: #9a3412; border: 1px solid #fdba74; }
 .badge-broker-zerodha { background: #eef6ff; color: #1d4ed8; border: 1px solid #93c5fd; }
+.study-jump {
+  background: none;
+  border: none;
+  padding: 0;
+  margin-top: 3px;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  display: inline-block;
+}
+.study-jump:hover { color: #1e40af; }
+.th-jump {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+tr.mf-row-flash td, .card.mf-row-flash {
+  background: #fef9c3 !important;
+  transition: background-color 0.4s ease;
+}
 
 .alert-list { display: flex; flex-direction: column; gap: 9px; }
 .alert-item {
@@ -2386,6 +2415,38 @@ def render_stocks_page(data: dict) -> str:
       applyStockFilters();
     }
 
+    function openMfStudyDetail(studyKind, schemeName, subAnchor) {
+      const flashEl = (el) => {
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('mf-row-flash');
+        void el.offsetWidth;
+        el.classList.add('mf-row-flash');
+        setTimeout(() => el.classList.remove('mf-row-flash'), 2200);
+      };
+      if (studyKind === 'passive') {
+        const sec = document.getElementById('mf-passive-audit');
+        flashEl(sec);
+        return;
+      }
+      const det = document.getElementById('mf-study-details');
+      if (det) det.open = true;
+      const containerId = studyKind === 'varsity' ? '#mf-study-2' : (subAnchor || '#mf-study-1');
+      const container = document.querySelector(containerId) || document.getElementById('mf-study-details');
+      if (schemeName && container) {
+        const norm = schemeName.trim().toUpperCase();
+        const rows = Array.from(container.querySelectorAll('tr.mf-sub-row'));
+        const match = rows.find(r => (r.dataset.name || '').trim().toUpperCase() === norm)
+          || rows.find(r => (r.dataset.name || '').trim().toUpperCase().includes(norm));
+        if (match) {
+          if (match.style.display === 'none') match.style.display = '';
+          flashEl(match);
+          return;
+        }
+      }
+      if (container) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
       const llmSel = document.getElementById('ai-llm-select');
       const savedLlm = localStorage.getItem('pa_llm_choice');
@@ -2893,6 +2954,38 @@ def render_ai_audit_page(data: dict) -> str:
       setAiFilter(state, btn);
     }
 
+    function openMfStudyDetail(studyKind, schemeName, subAnchor) {
+      const flashEl = (el) => {
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('mf-row-flash');
+        void el.offsetWidth;
+        el.classList.add('mf-row-flash');
+        setTimeout(() => el.classList.remove('mf-row-flash'), 2200);
+      };
+      if (studyKind === 'passive') {
+        const sec = document.getElementById('mf-passive-audit');
+        flashEl(sec);
+        return;
+      }
+      const det = document.getElementById('mf-study-details');
+      if (det) det.open = true;
+      const containerId = studyKind === 'varsity' ? '#mf-study-2' : (subAnchor || '#mf-study-1');
+      const container = document.querySelector(containerId) || document.getElementById('mf-study-details');
+      if (schemeName && container) {
+        const norm = schemeName.trim().toUpperCase();
+        const rows = Array.from(container.querySelectorAll('tr.mf-sub-row'));
+        const match = rows.find(r => (r.dataset.name || '').trim().toUpperCase() === norm)
+          || rows.find(r => (r.dataset.name || '').trim().toUpperCase().includes(norm));
+        if (match) {
+          if (match.style.display === 'none') match.style.display = '';
+          flashEl(match);
+          return;
+        }
+      }
+      if (container) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
       const llmSel = document.getElementById('ai-llm-select');
       const savedLlm = localStorage.getItem('pa_llm_choice');
@@ -3040,6 +3133,17 @@ def render_ai_audit_page(data: dict) -> str:
 def render_mutual_funds_page(data: dict) -> str:
     """Page 3: Mutual Funds Regular->Direct Switches, SIP Waterfall, Varsity Audit & Tax Playbook."""
     mf = data["mutual_funds"]
+    cons_mfs = mf.get("consolidated_mfs") or []
+    cons_by_name = {str(c["name"]).strip().upper(): c for c in cons_mfs}
+    tax_anchor_by_name: dict[str, tuple[str, str]] = {}
+    for x in mf["loss_exits"]:
+        tax_anchor_by_name[str(x["name"]).strip().upper()] = ("#mf-study-b1", "B.1")
+    for x in mf["equity_switches"]:
+        tax_anchor_by_name[str(x["name"]).strip().upper()] = ("#mf-study-b2", "B.2")
+    for x in mf["debt_regular"]:
+        tax_anchor_by_name[str(x["name"]).strip().upper()] = ("#mf-study-b3", "B.3")
+    for x in mf["direct_mfs"]:
+        tax_anchor_by_name[str(x["name"]).strip().upper()] = ("#mf-study-b4", "B.4")
 
     loss_rows = "".join(
         f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "ICICI Direct")))}">'
@@ -3049,7 +3153,8 @@ def render_mutual_funds_page(data: dict) -> str:
         f'<td class="num">{_inr(x["value"])}</td>'
         f'<td class="num neg">{_inr(x["pnl"], True)}</td>'
         f'<td class="num"><strong>{x["switch_units"]:,.3f} (ALL)</strong></td>'
-        f'<td>~{_inr(x["annual_trail_fee"])}/yr'
+        f'<td>{_badge_for_action("SELL", "EXIT ALL (0 TAX)")}'
+        f'<div class="muted" style="margin-top:4px">Saves ~{_inr(x["annual_trail_fee"])}/yr trail</div>'
         f'<div class="action-btns">'
         f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["switch_units"]:.3f}\')">Switch in ICICI Direct</button>'
         f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'Reinvest in Coin Direct\')">Buy Direct in Coin</button>'
@@ -3062,7 +3167,6 @@ def render_mutual_funds_page(data: dict) -> str:
     for x in mf["equity_switches"]:
         is_now = x["switch_units"] > 0
         status_badge = _badge_for_action("INVEST" if is_now else "HOLD", x["status"])
-        btns = ""
         if is_now:
             btns = (
                 f'<div class="action-btns">'
@@ -3070,6 +3174,8 @@ def render_mutual_funds_page(data: dict) -> str:
                 f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'Buy Direct in Zerodha Coin\')">Coin Direct</button>'
                 f'</div>'
             )
+        else:
+            btns = '<div class="muted" style="margin-top:4px">LTCG budget used — switch next FY (Apr 1).</div>'
         eq_sw_rows += (
             f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "ICICI Direct")))}">'
             f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(x.get("broker", "ICICI Direct"), x.get("b_short", ""))}<span class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></span></div></td>'
@@ -3082,29 +3188,52 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<td>{status_badge}{btns}</td>'
             f'</tr>'
         )
+    if not eq_sw_rows:
+        eq_sw_rows = '<tr><td colspan="8" class="muted">No gain-making Regular Equity/Hybrid MFs found.</td></tr>'
 
+    debt_hold_lbl = f"HOLD ({mf['tax_slab_pct']}% SLAB)"
     debt_rows = "".join(
         f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "ICICI Direct")))}">'
         f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(x.get("broker", "ICICI Direct"), x.get("b_short", ""))}<span class="muted">{_e(x.get("strategy_layer", ""))} &rarr; <strong>{_e(x.get("switch_target", "Direct Growth"))}</strong></span></div></td>'
         f'<td class="num">{x["units"]:,.3f}</td>'
         f'<td class="num">{_inr(x["value"])}</td>'
-        f'<td class="num pos">{_inr(x["pnl"], True)}</td>'
-        f'<td>Taxed at {mf["tax_slab_pct"]}% slab on redemption; hold unless shifting to Arbitrage/Emergency.</td>'
+        f'<td class="num {"pos" if x["pnl"] >= 0 else "neg"}">{_inr(x["pnl"], True)}</td>'
+        f'<td>{mf["tax_slab_pct"]}% slab on redemption<div class="muted">~{_inr(x["annual_trail_fee"])}/yr trail</div></td>'
+        f'<td>{_badge_for_action("HOLD", debt_hold_lbl)}'
+        f'<div class="muted" style="margin-top:4px">Keep unless shifting idle cash to Arbitrage MF.</div>'
+        f'<div class="action-btns">'
+        f'<a href="#mf-fd-vs-mf" class="btn-xs btn-copy">Compare Arbitrage (E) ↘</a>'
+        f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({json.dumps(x["name"])}, \'{x["units"]:.3f}\')">Redeem in ICICI Direct</button>'
+        f'</div></td>'
         f'</tr>'
         for x in mf["debt_regular"]
-    ) or '<tr><td colspan="5" class="muted">None.</td></tr>'
+    ) or '<tr><td colspan="6" class="muted">No Debt Regular MFs found.</td></tr>'
 
-    dir_rows = "".join(
-        f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "Zerodha")))}">'
-        f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px">{_render_broker_badge(x.get("broker", "Zerodha"), x.get("b_short", ""))}</div></td>'
-        f'<td>{_e(x["asset_class"])}</td>'
-        f'<td class="num">{x["units"]:,.3f}</td>'
-        f'<td class="num">{_inr(x["value"])}</td>'
-        f'<td class="num {"pos" if x["pnl"] >= 0 else "neg"}">{_inr(x["pnl"], True)}</td>'
-        f'<td><button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'SIP / Top-up in Coin\')">Open in Coin ↗</button></td>'
-        f'</tr>'
-        for x in mf["direct_mfs"]
-    )
+    dir_rows_list = []
+    for x in mf["direct_mfs"]:
+        c_match = cons_by_name.get(str(x["name"]).strip().upper()) or {}
+        d_kind = str(c_match.get("final_kind") or "HOLD")
+        d_badge_act = "INVEST" if d_kind == "BUY" else d_kind
+        d_call = str(c_match.get("final_call") or "HOLD DIRECT (ZERO TRAIL)")
+        d_score = c_match.get("quant_score")
+        d_lbl = f"{d_call} ({d_score}/100)" if d_score is not None else d_call
+        d_reason = str(c_match.get("final_reason") or "Zero distributor commission.")
+        dir_rows_list.append(
+            f'<tr class="mf-sub-row" data-name="{_e(x["name"])}" data-broker="{_e(_broker_group(x.get("broker", "Zerodha")))}">'
+            f'<td><strong>{_e(x["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(x.get("broker", "Zerodha"), x.get("b_short", ""))}<span class="muted">{_e(x["asset_class"])}</span></div></td>'
+            f'<td class="num">{x["units"]:,.3f}</td>'
+            f'<td class="num">{_inr(x["value"])}</td>'
+            f'<td class="num {"pos" if x["pnl"] >= 0 else "neg"}">{_inr(x["pnl"], True)}</td>'
+            f'<td><span class="pos">0% Trail</span><div class="muted">Direct Plan</div></td>'
+            f'<td>{_badge_for_action(d_badge_act, d_lbl)}'
+            f'<div class="muted" style="margin-top:4px">{_e(d_reason)}</div>'
+            f'<div class="action-btns">'
+            f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({json.dumps(x["name"])}, \'SIP / Top-up in Coin\')">Open / SIP in Coin ↗</button>'
+            f'<button type="button" class="btn-xs btn-copy" onclick="openMfStudyDetail(\'varsity\', {_e(json.dumps(x["name"]))})">Varsity Metrics ↘</button>'
+            f'</div></td>'
+            f'</tr>'
+        )
+    dir_rows = "".join(dir_rows_list) or '<tr><td colspan="6" class="muted">No Direct Plan MFs found.</td></tr>'
 
     sip_rows = "".join(
         f'<tr>'
@@ -3137,6 +3266,9 @@ def render_mutual_funds_page(data: dict) -> str:
             te_s = f"{m['tracking_error_pct']:.2f}%" if m.get("tracking_error_pct") is not None else "-"
             td_te = f"{td_s} / {te_s}"
         v_brk = str(m.get("broker") or ("Zerodha" if m.get("plan_type") == "Direct" else "ICICI Direct"))
+        c_v = cons_by_name.get(str(m["name"]).strip().upper()) or {}
+        v_anchor, v_sub = tax_anchor_by_name.get(str(m["name"]).strip().upper(), ("#mf-study-1", "B.1"))
+        v_call_txt = str(c_v.get("final_call") or "REVIEW")
         varsity_rows += (
             f'<tr class="mf-sub-row" data-name="{_e(m["name"])}" data-broker="{_e(_broker_group(v_brk))}">'
             f'<td><strong>{_e(m["name"])}</strong><div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">{_render_broker_badge(v_brk, m.get("b_short", ""))}<span class="muted">{_e(m.get("strategy_layer", ""))}</span></div></td>'
@@ -3148,7 +3280,10 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<td class="num">{_e(so)}</td>'
             f'<td class="num">{_e(cap)}</td>'
             f'<td class="num">{_e(td_te)}</td>'
-            f'<td>{_badge_for_verdict(m["verdict"])}</td>'
+            f'<td>{_badge_for_verdict(m["verdict"])}'
+            f'<div class="muted" style="margin-top:4px">{_e(v_call_txt)}</div>'
+            f'<div><button type="button" class="study-jump" onclick="openMfStudyDetail(\'tax\', {_e(json.dumps(m["name"]))}, {_e(json.dumps(v_anchor))})">Go to Tax/Switch ({_e(v_sub)}) ↗</button></div>'
+            f'</td>'
             f'</tr>'
         )
 
@@ -3221,7 +3356,6 @@ def render_mutual_funds_page(data: dict) -> str:
         if pa.get("switch_to_index_count", 0) > 0 else ""
     )
 
-    cons_mfs = mf.get("consolidated_mfs") or []
     mf_cnts = mf.get("mf_action_counts") or {"BUY": 0, "SELL": 0, "TRIM": 0, "HOLD": 0}
     icici_mf_cnt = sum(1 for c in cons_mfs if _broker_group(c.get("broker", "")) == "ICICI Direct")
     zerodha_mf_cnt = sum(1 for c in cons_mfs if _broker_group(c.get("broker", "")) == "Zerodha")
@@ -3245,6 +3379,7 @@ def render_mutual_funds_page(data: dict) -> str:
         plan_pill = (
             f'<span class="badge {"badge-hold" if c["plan_type"] == "Direct" else "badge-trim"}">{_e(c["plan_type"])}</span>'
         )
+        t_anchor, t_sub = tax_anchor_by_name.get(str(c["name"]).strip().upper(), ("#mf-study-1", "B.1–B.4"))
         if c["plan_type"] == "Regular" and c["switch_units"] > 0:
             exec_btn = (
                 f'<div class="action-btns">'
@@ -3267,7 +3402,7 @@ def render_mutual_funds_page(data: dict) -> str:
             )
         else:
             exec_btn = (
-                f'<div class="action-btns"><a href="#mf-study-details" class="btn-xs btn-copy">Study Details ↘</a></div>'
+                f'<div class="action-btns"><button type="button" class="btn-xs btn-copy" onclick="openMfStudyDetail(\'tax\', {_e(json.dumps(c["name"]))}, {_e(json.dumps(t_anchor))})">Study Details ({_e(t_sub)}) ↘</button></div>'
             )
 
         final_lbl = f"{c['final_call']} ({c['quant_score']}/100)"
@@ -3275,9 +3410,9 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<tr class="mf-row" data-name="{_e(c["name"])}" data-kind="{_e(fk)}" data-broker="{_e(c_brk_grp)}">'
             f'<td><strong>{_e(c["name"])}</strong><div style="margin-top:4px;display:flex;gap:5px;flex-wrap:wrap;align-items:center">{_render_broker_badge(c_brk, c.get("b_short", ""))}{plan_pill}<span class="muted">{_e(c["strategy_layer"])}</span></div></td>'
             f'<td class="num"><strong>{_inr(c["value"])}</strong><div class="muted">Inv: {_inr(c["invested"])} ({c["units"]:,.1f}u)</div><div class="muted">Buy {c["avg_nav"]:.2f} / Cur {c["cur_nav"]:.2f}</div><div class="{pnl_cls}">{_inr(c["pnl"], True)} ({c["pnl_pct"]:+.1f}%)</div></td>'
-            f'<td><div><strong>{_e(c["tax_study_call"])}</strong></div><div class="muted">{_e(trail_line)}</div></td>'
-            f'<td>{_badge_for_verdict(c["varsity_call"])}<div class="muted" style="margin-top:4px">{_e(v_metrics_line)}</div></td>'
-            f'<td class="sig">{_e(c["passive_call"])}</td>'
+            f'<td><div><strong>{_e(c["tax_study_call"])}</strong></div><div class="muted">{_e(trail_line)}</div><div><button type="button" class="study-jump" onclick="openMfStudyDetail(\'tax\', {_e(json.dumps(c["name"]))}, {_e(json.dumps(t_anchor))})">Open {_e(t_sub)} Switch Detail ↘</button></div></td>'
+            f'<td>{_badge_for_verdict(c["varsity_call"])}<div class="muted" style="margin-top:4px">{_e(v_metrics_line)}</div><div><button type="button" class="study-jump" onclick="openMfStudyDetail(\'varsity\', {_e(json.dumps(c["name"]))})">Open Varsity Metrics ↘</button></div></td>'
+            f'<td class="sig">{_e(c["passive_call"])}<div><button type="button" class="study-jump" onclick="openMfStudyDetail(\'passive\', {_e(json.dumps(c["name"]))})">Open Passive Audit (D) ↘</button></div></td>'
             f'<td><div>{_badge_for_action(badge_act, final_lbl)}</div>'
             f'<div class="muted" style="margin-top:4px">{_e(c["final_reason"])}</div>{exec_btn}</td>'
             f'</tr>'
@@ -3344,12 +3479,12 @@ def render_mutual_funds_page(data: dict) -> str:
       <div class="card-header">
         <div>
           <h2 class="card-title">A. Consolidated Mutual Fund Recommendations (All Studies Reconciled)</h2>
-          <p class="card-sub">Execution guideline: Follow the Consolidated Call column (0–100 Score), which reconciles <strong>Study 1 (Tax/Switch: B.1–B.2)</strong>, <strong>Study 2 (Varsity Risk: B.5)</strong>, and <strong>Study 3 (Passive Core: D)</strong>. Open Section B below to inspect exact switch units and peer metrics.</p>
+          <p class="card-sub">Execution guideline: Click any study column header or cell link below to jump straight into its matching detail table — <button type="button" class="study-jump" onclick="openMfStudyDetail('tax', '', '#mf-study-1')">Study 1: Tax / Switch (B.1–B.4) ↘</button> · <button type="button" class="study-jump" onclick="openMfStudyDetail('varsity')">Study 2: Varsity Risk (B.5) ↘</button> · <button type="button" class="study-jump" onclick="openMfStudyDetail('passive')">Study 3: Passive / Fee (D) ↘</button>.</p>
         </div>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>Scheme &amp; Layer</th><th class="num">Situation (Buy / Cur / Profit)</th><th>Study 1: Tax / Switch</th><th>Study 2: Varsity Risk</th><th>Study 3: Passive / Fee</th><th>Consolidated Call (Score) &amp; Execute</th></tr></thead>
+          <thead><tr><th>Scheme &amp; Layer</th><th class="num">Situation (Buy / Cur / Profit)</th><th><button type="button" class="th-jump" onclick="openMfStudyDetail('tax', '', '#mf-study-1')">Study 1: Tax / Switch ↘</button></th><th><button type="button" class="th-jump" onclick="openMfStudyDetail('varsity')">Study 2: Varsity Risk ↘</button></th><th><button type="button" class="th-jump" onclick="openMfStudyDetail('passive')">Study 3: Passive / Fee ↘</button></th><th>Consolidated Call (Score) &amp; Execute</th></tr></thead>
           <tbody>{cons_mf_rows_html}</tbody>
         </table>
       </div>
@@ -3359,64 +3494,74 @@ def render_mutual_funds_page(data: dict) -> str:
       <summary style="cursor:pointer;list-style:none">
         <div class="card-header" style="margin-bottom:0">
           <div>
-            <h2 class="card-title">B. Execution Playbook &amp; Underlying Studies (B.1–B.5) ▾</h2>
-            <p class="card-sub">Expand for exact FIFO switch units, Debt/Direct fund lists, and Varsity rolling/Sharpe/Sortino metrics supporting Section A.</p>
+            <h2 class="card-title">B. Study Details Breakdown (Study 1: B.1–B.4 Tax/Switch · Study 2: B.5 Varsity Risk) ▾</h2>
+            <p class="card-sub">Mirrors Section A's Study 1 &amp; Study 2 columns with consistent Status &amp; Execute actions across all 4 tax buckets (Regular Loss, Equity LTCG, Debt Slab-Taxed, Direct Coin) and Varsity metrics.</p>
           </div>
           <span class="badge badge-neutral">Click to Expand / Collapse</span>
         </div>
       </summary>
       <div style="margin-top:16px">
         <div class="alert-item" style="margin-bottom:14px">
-          <strong>Execution Order:</strong> <strong>1) B.1</strong> Exit loss-making Regular MFs first (0 tax + loss offset) &rarr; <strong>2) B.2</strong> Switch eligible Regular Equity/Hybrid units up to your remaining LTCG budget &rarr; <strong>3) B.3</strong> Hold Debt Regular MFs unless shifting maturing cash &rarr; <strong>4) B.4 &amp; B.5</strong> Continue Coin Direct SIPs only in funds passing Varsity quality metrics.
+          <strong>Execution Order:</strong> <strong>1) B.1</strong> Exit loss-making Regular MFs first (0 tax + loss offset) &rarr; <strong>2) B.2</strong> Switch eligible Regular Equity/Hybrid units up to Rs. 1.25L/yr LTCG limit &rarr; <strong>3) B.3</strong> Review Debt Regular MFs (slab-taxed, not LTCG-exempt) &rarr; <strong>4) B.4 &amp; B.5</strong> Verify Coin Direct MFs pass Varsity risk/return before continuing SIPs.
         </div>
-        <div style="margin-bottom:16px">
-          <h3 style="margin:0 0 2px;font-size:14.5px">B.1 Immediate Loss-Making Regular Switches (Execute Now · 0 Tax + Loss Offset)</h3>
-          <p class="card-sub" style="margin-bottom:8px">Execution guideline: Switch/redeem all units on ICICI Direct immediately to stop 0.9%/yr trail fee and book loss offset, then deploy via Coin Direct.</p>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Fee Saved &amp; Execute</th></tr></thead>
-              <tbody>{loss_rows}</tbody>
-            </table>
+
+        <div id="mf-study-1" style="margin-bottom:18px">
+          <div style="margin-bottom:12px">
+            <h3 style="margin:0 0 2px;font-size:15px">Study 1: Tax / Switch Breakdown by Tax Bucket (B.1 – B.4)</h3>
+            <p class="card-sub">Every Mutual Fund sits in one of 4 tax buckets below; each table uses a uniform <strong>Status &amp; Execute</strong> column.</p>
           </div>
-        </div>
-        <div style="margin-bottom:16px">
-          <h3 style="margin:0 0 2px;font-size:14.5px">B.2 Equity / Hybrid Regular → Direct LTCG Switch Plan (Budget: Rs. {mf['ltcg_limit']:,.0f}/yr · Deferred: {_inr(mf['deferred_equity_val'])})</h3>
-          <p class="card-sub" style="margin-bottom:8px">Execution guideline: Switch only the FIFO (&gt;12-month) units shown in <em>Switch Units</em> to stay within tax-free LTCG; defer the rest until the April 1 reset.</p>
-          <div class="table-wrap">
-            <table>
-              <thead><tr><th>Scheme</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
-              <tbody>{eq_sw_rows}</tbody>
-            </table>
-          </div>
-        </div>
-        <div class="grid-2" style="margin-bottom:16px">
-          <div>
-            <h3 style="margin:0 0 2px;font-size:14.5px">B.3 Debt Regular Mutual Funds (Slab-Taxed)</h3>
-            <p class="card-sub" style="margin-bottom:8px">Execution guideline: Gains are taxed at your marginal slab; hold existing units unless funding immediate goals or Arbitrage shift.</p>
+
+          <div id="mf-study-b1" style="margin-bottom:16px">
+            <h4 style="margin:0 0 2px;font-size:14px">B.1 Immediate Loss-Making Regular Switches (0 Tax + Loss Offset)</h4>
+            <p class="card-sub" style="margin-bottom:8px">Intent: Exit all loss-making Regular units on ICICI Direct now to stop 0.9%/yr commission and book capital loss offset, then deploy via Coin Direct.</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Scheme</th><th class="num">Units</th><th class="num">Value</th><th class="num">Gain</th><th>Tax Note</th></tr></thead>
+                <thead><tr><th>Scheme &amp; Target</th><th class="num">Units</th><th class="num">NAV</th><th class="num">Value</th><th class="num">Loss</th><th class="num">Switch Units</th><th>Status &amp; Execute</th></tr></thead>
+                <tbody>{loss_rows}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="mf-study-b2" style="margin-bottom:16px">
+            <h4 style="margin:0 0 2px;font-size:14px">B.2 Equity / Hybrid Regular → Direct LTCG Switch Plan (Budget: Rs. {mf['ltcg_limit']:,.0f}/yr · Deferred: {_inr(mf['deferred_equity_val'])})</h4>
+            <p class="card-sub" style="margin-bottom:8px">Intent: Redeem/switch only FIFO (&gt;12-month) Equity/Hybrid units within your annual tax-free LTCG budget; defer excess until April 1 reset.</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Scheme &amp; Target</th><th class="num">Total Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th class="num">Switch Units</th><th class="num">Switch Amt</th><th class="num">Est. LTCG</th><th>Status &amp; Execute</th></tr></thead>
+                <tbody>{eq_sw_rows}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="mf-study-b3" style="margin-bottom:16px">
+            <h4 style="margin:0 0 2px;font-size:14px">B.3 Debt Regular Mutual Funds ({mf['tax_slab_pct']}% Slab-Taxed · Why Kept Separate from B.2)</h4>
+            <p class="card-sub" style="margin-bottom:8px">Intent: Debt MF gains are taxed at your {mf['tax_slab_pct']}% income slab (no Rs. 1.25L equity LTCG exemption), so do NOT auto-switch them with Equity LTCG — hold unless shifting idle cash to Arbitrage MF (Section E).</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Scheme &amp; Target</th><th class="num">Units</th><th class="num">Value</th><th class="num">Total Gain</th><th>Tax Impact</th><th>Status &amp; Execute</th></tr></thead>
                 <tbody>{debt_rows}</tbody>
               </table>
             </div>
           </div>
-          <div>
-            <h3 style="margin:0 0 2px;font-size:14.5px">B.4 Direct Plan Mutual Funds (Zero Trail Commission)</h3>
-            <p class="card-sub" style="margin-bottom:8px">Execution guideline: Continue SIPs on Outperformers; redirect any Underperformer SIPs flagged in Section A to Passive/Core Direct funds.</p>
+
+          <div id="mf-study-b4" style="margin-bottom:8px">
+            <h4 style="margin:0 0 2px;font-size:14px">B.4 Direct Plan Mutual Funds (Zero Commission Holdings on Zerodha Coin)</h4>
+            <p class="card-sub" style="margin-bottom:8px">Intent: Direct plans already charge 0% distributor commission (no broker switch required); Status &amp; Execute shows whether to continue SIPs or replace Underperformers based on Study 2 (Varsity).</p>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>Scheme</th><th>Class</th><th class="num">Units</th><th class="num">Value</th><th class="num">P&amp;L</th><th>Coin</th></tr></thead>
+                <thead><tr><th>Scheme &amp; Class</th><th class="num">Units</th><th class="num">Value</th><th class="num">Total P&amp;L</th><th>Commission</th><th>Status &amp; Execute</th></tr></thead>
                 <tbody>{dir_rows}</tbody>
               </table>
             </div>
           </div>
         </div>
-        <div>
-          <h3 style="margin:0 0 2px;font-size:14.5px">B.5 Varsity Risk &amp; Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h3>
-          <p class="card-sub" style="margin-bottom:8px">Execution guideline: Quantitative peer audit backing Study 2 in Section A — verify Sharpe &amp; Down-Capture &le; 100% before adding fresh capital.</p>
+
+        <div id="mf-study-2">
+          <h3 style="margin:0 0 2px;font-size:15px">Study 2: B.5 Varsity Risk &amp; Quality Audit (3Y/5Y Rolling · Sharpe · Sortino · Capture vs. Nifty 50)</h3>
+          <p class="card-sub" style="margin-bottom:8px">Intent: Risk-adjusted peer audit backing Section A Study 2 — verify Sharpe, Sortino, and Down-Capture &le; 100% before continuing SIPs or switching into the Direct equivalent.</p>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Verdict</th></tr></thead>
+              <thead><tr><th>Scheme &amp; Layer</th><th>Plan</th><th class="num">3Y Roll (Min)</th><th class="num">5Y Roll</th><th class="num">SD %</th><th class="num">Sharpe</th><th class="num">Sortino</th><th class="num">Up / Down</th><th class="num">Diff / TE</th><th>Status &amp; Execute (Varsity Call)</th></tr></thead>
               <tbody>{varsity_rows}</tbody>
             </table>
           </div>
@@ -3537,6 +3682,38 @@ def render_mutual_funds_page(data: dict) -> str:
         const matchQ = !q || nm.includes(q);
         row.style.display = (matchB && matchQ) ? '' : 'none';
       });
+    }
+
+    function openMfStudyDetail(studyKind, schemeName, subAnchor) {
+      const flashEl = (el) => {
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.remove('mf-row-flash');
+        void el.offsetWidth;
+        el.classList.add('mf-row-flash');
+        setTimeout(() => el.classList.remove('mf-row-flash'), 2200);
+      };
+      if (studyKind === 'passive') {
+        const sec = document.getElementById('mf-passive-audit');
+        flashEl(sec);
+        return;
+      }
+      const det = document.getElementById('mf-study-details');
+      if (det) det.open = true;
+      const containerId = studyKind === 'varsity' ? '#mf-study-2' : (subAnchor || '#mf-study-1');
+      const container = document.querySelector(containerId) || document.getElementById('mf-study-details');
+      if (schemeName && container) {
+        const norm = schemeName.trim().toUpperCase();
+        const rows = Array.from(container.querySelectorAll('tr.mf-sub-row'));
+        const match = rows.find(r => (r.dataset.name || '').trim().toUpperCase() === norm)
+          || rows.find(r => (r.dataset.name || '').trim().toUpperCase().includes(norm));
+        if (match) {
+          if (match.style.display === 'none') match.style.display = '';
+          flashEl(match);
+          return;
+        }
+      }
+      if (container) container.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
     document.addEventListener('DOMContentLoaded', () => {

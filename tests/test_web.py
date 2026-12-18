@@ -251,12 +251,16 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("badge-broker-icici", page3)
         self.assertIn("badge-broker-zerodha", page3)
         self.assertIn("<th>Broker / Account</th>", page3)
+        self.assertIn("openMfStudyDetail(", page3)
+        self.assertIn("id=\"mf-study-1\"", page3)
+        self.assertIn("id=\"mf-study-2\"", page3)
+        self.assertGreaterEqual(page3.count("Status &amp; Execute"), 5)
         self.assertLess(
             page3.index("A. Consolidated Mutual Fund Recommendations"),
-            page3.index("B. Execution Playbook &amp; Underlying Studies (B.1–B.5)"),
+            page3.index("B. Study Details Breakdown (Study 1: B.1–B.4 Tax/Switch"),
         )
         self.assertLess(
-            page3.index("B.5 Varsity Risk &amp; Quality Audit"),
+            page3.index("Study 2: B.5 Varsity Risk &amp; Quality Audit"),
             page3.index("C. Monthly SIP Deployment"),
         )
         self.assertLess(
