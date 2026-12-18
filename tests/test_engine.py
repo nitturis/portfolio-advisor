@@ -245,6 +245,9 @@ class EngineSpecAlignmentTests(unittest.TestCase):
         self.assertEqual(by_id["FD4"]["rec_kind"], "KEEP")
         self.assertAlmostEqual(by_id["FD4"]["post_tax_pct"], 7.1, places=2)
         self.assertEqual(res["shift_count"], 2)
+        self.assertEqual(by_id["FD1"]["safeguard_amt"], 1000000.0)
+        self.assertEqual(by_id["FD1"]["move_amt"], 0.0)
+        self.assertGreaterEqual(len(res["safeguard_rules"]), 4)
 
 
 if __name__ == "__main__":

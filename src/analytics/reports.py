@@ -1899,6 +1899,70 @@ def build_mutual_funds_data(
         if "Index" in x.get("switch_target", "") or "GOLDBEES" in x.get("switch_target", "")
     ]
 
+    px_etf_lookup: dict[str, float] = {str(k).upper(): float(v) for k, v in (price_map or {}).items() if v}
+    for ec in etf_checks:
+        if ec.get("ltp"):
+            px_etf_lookup.setdefault(ec["symbol"], float(ec["ltp"]))
+        st_u = str(ec.get("status") or "").upper()
+        if "THIN TURNOVER" in st_u:
+            ec["execution_action"] = "HOLD EXISTING · BUY DIRECT INDEX MF INSTEAD"
+        elif "WIDE" in st_u:
+            ec["execution_action"] = "AVOID MARKET ORDER · SWITCH TO DIRECT MF"
+        elif ec.get("inav"):
+            ec["execution_action"] = f"KEEP LIQUID · BUY/ADD LIMIT NEAR Rs. {float(ec['inav']):,.2f}"
+        else:
+            ec["execution_action"] = "VERIFY LIVE iNAV ON NSE · LIMIT ORDER ONLY"
+
+    upgrade_actions: list[dict] = []
+    immediate_switch_rs = 0.0
+    apr1_switch_rs = 0.0
+    for x in switch_to_index_candidates:
+        sw_u = float(x.get("switch_units") or 0.0)
+        sw_v = float(x.get("switch_value") or 0.0)
+        tot_v = float(x.get("value") or 0.0)
+        sw_tgt = str(x.get("switch_target") or "")
+        is_loss = float(x.get("pnl") or 0.0) < 0
+        if "GOLDBEES" in sw_tgt:
+            t_sym = "GOLDBEES"
+            t_inst = "GOLDBEES (Gold ETF)"
+            t_kind = "ETF"
+        elif "500" in sw_tgt:
+            t_sym = "NIFTYBEES"
+            t_inst = "Direct Nifty 500 Index MF (or NIFTYBEES)"
+            t_kind = "MF"
+        else:
+            t_sym = "NIFTYBEES"
+            t_inst = "Direct Nifty 50 / 100 Index MF (or NIFTYBEES)"
+            t_kind = "MF"
+        t_px = float(px_etf_lookup.get(t_sym) or 0.0)
+        exec_amt = sw_v if sw_u > 0 else tot_v
+        est_qty = int(round(exec_amt / t_px)) if (t_px > 0 and exec_amt > 0) else 0
+        if is_loss:
+            timing = "STEP 1 · EXECUTE NOW (0 Tax Loss Offset)"
+            immediate_switch_rs += sw_v
+        elif sw_u > 0:
+            timing = "STEP 2 · EXECUTE NOW (Within FY LTCG)"
+            immediate_switch_rs += sw_v
+        else:
+            timing = "STEP 3 · QUEUE APR 1 (Stop SIP Now)"
+            apr1_switch_rs += tot_v
+        upgrade_actions.append({
+            "name": x["name"],
+            "broker": x.get("broker", "ICICI Direct"),
+            "b_short": short_bucket_label(x.get("broker", "ICICI Direct"), profile),
+            "total_val": round(tot_v, 0),
+            "switch_units": sw_u,
+            "switch_val": round(sw_v, 0),
+            "timing": timing,
+            "is_immediate": sw_u > 0 or is_loss,
+            "target_instrument": t_inst,
+            "target_symbol": t_sym,
+            "target_kind": t_kind,
+            "target_price": round(t_px, 2),
+            "est_target_qty": est_qty,
+            "reason": sw_tgt,
+        })
+
     passive_audit = {
         "passive_eq_val": round(passive_eq_val, 0),
         "active_eq_mf_val": round(active_eq_mf_val, 0),
@@ -1906,6 +1970,9 @@ def build_mutual_funds_data(
         "thematic_val": round(thematic_val, 0),
         "gold_silver_val": round(gold_silver_val, 0),
         "etf_checks": etf_checks,
+        "upgrade_actions": upgrade_actions,
+        "immediate_switch_rs": round(immediate_switch_rs, 0),
+        "apr1_switch_rs": round(apr1_switch_rs, 0),
         "switch_to_index_count": len(switch_to_index_candidates),
         "switch_to_index_names": [x["name"] for x in switch_to_index_candidates],
     }

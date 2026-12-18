@@ -170,11 +170,19 @@ def analyze_fd_vs_mf(
     tot_extra_cons = 0.0
     tot_extra_exempt = 0.0
     shift_count = 0
+    actionable_count = 0
+    protected_emergency_rs = 0.0
+    actionable_move_rs = 0.0
+    keep_fd_rs = 0.0
+    tot_move_extra_cons = 0.0
+    tot_move_extra_exempt = 0.0
+    rem_emergency_need = max(0.0, float(emergency_min or 0.0))
 
     for _, r in fds.iterrows():
         principal = float(r.get("principal") or 0.0)
         gross_pct = float(r.get("interest_rate") or 0.0)
         holder = str(r.get("holder") or "Self").strip() or "Self"
+        bank = str(r.get("bank") or "").strip()
         purpose = str(r.get("purpose") or "").strip()
         auto_renew = str(r.get("auto_renew") or "").strip()
         mat_dt = r["maturity_date"].date() if pd.notna(r.get("maturity_date")) else None
@@ -193,6 +201,8 @@ def analyze_fd_vs_mf(
         is_emergency = "emergency" in p_lower or (cash_total <= emergency_min)
         is_loan_pool = ("loan" in p_lower or "prepay" in p_lower) and top_loan is not None and top_loan_rate > 7.5
 
+        safeguard_amt = 0.0
+        move_amt = 0.0
         if is_loan_pool:
             rec_kind = "PREPAY"
             recommendation = f"PREPAY {top_loan_name} ({top_loan_rate:.2f}%)"
@@ -200,25 +210,48 @@ def analyze_fd_vs_mf(
                 f"FD earns {fd_post_pct:.2f}% post-tax vs {top_loan_rate:.2f}% guaranteed loan saving "
                 f"(+Rs. {round(principal * max(0.0, top_loan_rate - fd_post_pct) / 100.0):,.0f}/yr)."
             )
+            move_amt = principal
             shift_count += 1
-        elif eff_slab <= 10.0 and gross_pct >= 6.5:
+            actionable_count += 1
+            winner_label = f"PREPAY LOAN ({top_loan_rate:.2f}% > {fd_post_pct:.2f}% FD)"
+        elif eff_slab <= 10.0 and gross_pct >= 6.0 and diff_cons <= 0.5:
             rec_kind = "KEEP"
             recommendation = "KEEP FD (Low-Slab PAN Advantage)"
             rationale = (
-                f"{holder} at {eff_slab:.0f}% slab nets {fd_post_pct:.2f}% with 0 market/T+1 delay "
-                f"(beats taxed Arbitrage {arb_post_tax_after_ltcg:.2f}%)."
+                f"{holder} at {eff_slab:.0f}% slab nets {fd_post_pct:.2f}% tax-free with 0 market volatility "
+                f"(keep until {mat_dt.isoformat() if mat_dt else 'maturity'})."
             )
+            safeguard_amt = principal
+            keep_fd_rs += principal
+            winner_label = f"KEEP FD ({fd_post_pct:.2f}% > {arb_post_tax_after_ltcg:.2f}% Arb)"
         elif is_emergency:
             rec_kind = "KEEP_SPLIT" if diff_cons > 0.5 else "KEEP"
-            if diff_cons > 0.5:
+            safeguard_amt = min(principal, rem_emergency_need)
+            rem_emergency_need = max(0.0, rem_emergency_need - safeguard_amt)
+            move_amt = max(0.0, principal - safeguard_amt)
+            protected_emergency_rs += safeguard_amt
+            if diff_cons > 0.5 and move_amt > 0:
+                actionable_count += 1
+                mv_cons = round(move_amt * max(0.0, diff_cons) / 100.0, 0)
+                mv_ex = round(move_amt * max(0.0, diff_exempt) / 100.0, 0)
+                recommendation = f"KEEP Rs. {safeguard_amt:,.0f} SAFE · MOVE Rs. {move_amt:,.0f} TO ARBITRAGE / LOAN"
+                rationale = (
+                    f"Lock Rs. {safeguard_amt:,.0f} in instant Liquid/FD buffer; excess Rs. {move_amt:,.0f} at {fd_post_pct:.2f}% "
+                    f"earns +Rs. {mv_cons:,.0f} to +Rs. {mv_ex:,.0f}/yr in Direct Arbitrage MF ({arb_post_tax_after_ltcg:.2f}%–{arb_post_tax_exempt:.2f}%)"
+                    + (f" or {top_loan_rate:.2f}% pre-paying {top_loan_name}." if top_loan and top_loan_rate > 7.5 else ".")
+                )
+                winner_label = "DIRECT ARBITRAGE MF / LIQUID MF ON EXCESS"
+            elif diff_cons > 0.5:
                 recommendation = "KEEP EMERGENCY (Instant FD / Liquid MF)"
                 rationale = (
-                    f"Core emergency reserve; keep instant liquidity. Any excess earns "
+                    f"Core emergency reserve; keep instant liquidity. Any future excess earns "
                     f"+{diff_cons:.2f}% to +{diff_exempt:.2f}%/yr in Direct Arbitrage MF."
                 )
+                winner_label = "KEEP EMERGENCY BUFFER (INSTANT ACCESS)"
             else:
                 recommendation = "KEEP EMERGENCY FD"
                 rationale = "Matches post-tax cash return cleanly."
+                winner_label = "KEEP EMERGENCY FD"
         elif diff_cons > 0.5:
             rec_kind = "SHIFT"
             if spouse_slab is not None and spouse_slab <= 10.0 and not is_spouse_holder:
@@ -231,11 +264,34 @@ def analyze_fd_vs_mf(
                 f"{arb_post_tax_after_ltcg:.2f}%–{arb_post_tax_exempt:.2f}% (+Rs. {extra_cons_rs:,.0f} to "
                 f"+Rs. {extra_exempt_rs:,.0f}/yr).{ar_warn}"
             )
+            move_amt = principal
             shift_count += 1
+            actionable_count += 1
+            winner_label = f"DIRECT ARBITRAGE MF ({arb_post_tax_after_ltcg:.2f}% > {fd_post_pct:.2f}% FD)"
         else:
             rec_kind = "KEEP"
             recommendation = "HOLD TO MATURITY / COMPARE DIRECT DEBT MF"
             rationale = f"Post-tax spread ({diff_cons:+.2f}%) is minor; wait for maturity."
+            safeguard_amt = principal
+            keep_fd_rs += principal
+            winner_label = f"KEEP TO MATURITY ({fd_post_pct:.2f}%)"
+
+        move_extra_cons_rs = round(move_amt * max(0.0, diff_cons) / 100.0, 0) if rec_kind != "KEEP" else 0.0
+        move_extra_exempt_rs = round(move_amt * max(0.0, diff_exempt) / 100.0, 0) if rec_kind != "KEEP" else 0.0
+        if move_amt > 0:
+            actionable_move_rs += move_amt
+            tot_move_extra_cons += move_extra_cons_rs
+            tot_move_extra_exempt += move_extra_exempt_rs
+
+        notes_sg: list[str] = []
+        if principal > 500000:
+            notes_sg.append(f"Exceeds Rs. 5L DICGC cover at {bank or 'bank'}")
+        if auto_renew.lower().startswith("y"):
+            notes_sg.append("Turn OFF Auto-Renew before maturity")
+        if is_emergency:
+            notes_sg.append("Keep emergency slice T+0 / T+1 accessible")
+        elif days_left is not None and days_left > 0:
+            notes_sg.append(f"Do not break early (wait {days_left}d)")
 
         tot_principal += principal
         weighted_gross_sum += principal * gross_pct
@@ -247,7 +303,7 @@ def analyze_fd_vs_mf(
         rows.append({
             "fd_id": str(r.get("fd_id") or ""),
             "holder": holder,
-            "bank": str(r.get("bank") or ""),
+            "bank": bank,
             "principal": principal,
             "gross_pct": round(gross_pct, 2),
             "eff_slab_pct": eff_slab,
@@ -256,6 +312,12 @@ def analyze_fd_vs_mf(
             "arb_exempt_pct": arb_post_tax_exempt,
             "extra_cons_rs": extra_cons_rs,
             "extra_exempt_rs": extra_exempt_rs,
+            "safeguard_amt": round(safeguard_amt, 0),
+            "move_amt": round(move_amt, 0),
+            "move_extra_cons_rs": move_extra_cons_rs,
+            "move_extra_exempt_rs": move_extra_exempt_rs,
+            "winner_label": winner_label,
+            "safeguard_note": " · ".join(notes_sg) or "Standard safety OK",
             "maturity_date": mat_dt.isoformat() if mat_dt else "",
             "days_left": days_left,
             "auto_renew": auto_renew,
@@ -266,6 +328,22 @@ def analyze_fd_vs_mf(
         })
 
     rows.sort(key=lambda x: (x["days_left"] if x["days_left"] is not None else 99999, -x["principal"]))
+    w_gross = round(weighted_gross_sum / tot_principal, 2) if tot_principal > 0 else 0.0
+    w_post = round(weighted_post_sum / tot_principal, 2) if tot_principal > 0 else 0.0
+    winner_verdict = (
+        f"Self {self_slab:.0f}% Slab: Shift excess above Emergency Buffer to Direct Arbitrage MF ({arb_post_tax_after_ltcg:.2f}%–{arb_post_tax_exempt:.2f}% net)"
+        + (f" or Prepay {top_loan_name} ({top_loan_rate:.2f}%)" if top_loan and top_loan_rate > 7.5 else "")
+        + (f" | Spouse {spouse_slab:.0f}% Slab: Keep existing 6%+ FDs until maturity (disable auto-renew)" if spouse_slab is not None and spouse_slab <= 10.0 else "")
+    )
+    safeguard_rules = [
+        f"1. Emergency Floor Safeguard: Keep Rs. {emergency_min:,.0f} strictly in Instant Savings / Sweep FD or Overnight/Liquid MF (never lock in Equity MFs).",
+        "2. DICGC Bank Insurance Limit (Rs. 5L/bank/PAN): Avoid keeping > Rs. 5L in non-SIB private banks; turn OFF Auto-Renew on maturing FDs.",
+        f"3. Tax-Slab Split Rule: At {self_slab:.0f}% Self slab, FDs lose ~30% interest tax yearly — use Direct Arbitrage MF (equity LTCG taxed only on exit)"
+        + (f" or prepay {top_loan_name} ({top_loan_rate:.2f}% risk-free)." if top_loan else ".")
+        + (f" At {spouse_slab:.0f}% Spouse slab, holding 6.25%–6.45% SBI/Kotak FDs to maturity beats taxed debt." if spouse_slab is not None and spouse_slab <= 10.0 else ""),
+        "4. Maturity Lock Safeguard: Never break FDs before maturity (avoids 0.5%–1.0% premature penalty); queue Arbitrage switches on exact maturity dates.",
+    ]
+
     return {
         "arb_gross_pct": arb_gross_pct,
         "arb_post_tax_ltcg_pct": arb_post_tax_after_ltcg,
@@ -275,11 +353,19 @@ def analyze_fd_vs_mf(
         "top_loan_name": top_loan_name if top_loan else "",
         "top_loan_rate": top_loan_rate,
         "total_principal": round(tot_principal, 0),
-        "weighted_gross_pct": round(weighted_gross_sum / tot_principal, 2) if tot_principal > 0 else 0.0,
-        "weighted_post_tax_pct": round(weighted_post_sum / tot_principal, 2) if tot_principal > 0 else 0.0,
+        "weighted_gross_pct": w_gross,
+        "weighted_post_tax_pct": w_post,
         "total_extra_conservative_rs": round(tot_extra_cons, 0),
         "total_extra_exempt_rs": round(tot_extra_exempt, 0),
+        "protected_emergency_rs": round(protected_emergency_rs, 0),
+        "actionable_move_rs": round(actionable_move_rs, 0),
+        "keep_fd_rs": round(keep_fd_rs, 0),
+        "move_extra_cons_rs": round(tot_move_extra_cons, 0),
+        "move_extra_exempt_rs": round(tot_move_extra_exempt, 0),
         "shift_count": shift_count,
+        "actionable_count": actionable_count,
+        "winner_verdict": winner_verdict,
+        "safeguard_rules": safeguard_rules,
         "rows": rows,
     }
 

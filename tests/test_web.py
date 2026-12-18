@@ -271,12 +271,14 @@ class WebDashboardTests(unittest.TestCase):
         )
         self.assertLess(
             page3.index("C. Monthly SIP Deployment"),
-            page3.index("D. Passive Core &amp; ETF Due-Diligence Audit"),
+            page3.index("D. Passive Core &amp; ETF Step-by-Step Execution Plan"),
         )
+        self.assertIn("D.2 Step-by-Step Regular MF → Direct Index / Gold ETF Execution Table", page3)
         self.assertLess(
-            page3.index("D.3 Passive Investing Execution Checklist"),
-            page3.index("E. Fixed Deposit vs. Mutual Fund"),
+            page3.index("D.3 Demat ETF Execution Rules"),
+            page3.index("E. Fixed Deposit vs. Mutual Fund Execution &amp; Safeguard Plan"),
         )
+        self.assertIn("E.2 Mandatory Capital Safeguards", page3)
         self.assertLess(
             page3.index("E. Fixed Deposit vs. Mutual Fund"),
             page3.index("F. Tax-Saving Playbook"),

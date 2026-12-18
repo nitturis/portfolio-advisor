@@ -1447,6 +1447,13 @@ const _COL_GLOSSARY = {
   "est. qty / month": { s: "Estimated Monthly Units or Shares to Buy", b: "Target Amount / Current NAV or LTP", m: "Approximate mutual fund units (u/mo) or ETF shares (sh/mo) each monthly SIP buys at current prices." },
   "est. monthly outlay": { s: "Current Monthly Spend / Held Value", b: "Redirect stopped/paused SIPs to C.1", m: "Estimated monthly rupee outflow based on ICICI ledger buy cadence (for Stock SIPs) or current value (for MFs)." },
   "monthly action & rationale": { s: "Continue vs Pause vs Stop Monthly SIP", b: "Never average down weak/declining stocks", m: "Shows whether to keep adding monthly, pause during elevated P/E, or stop and reallocate into C.1 Direct MFs/ETFs." },
+  "regular fund to exit": { s: "High-Fee / Thematic Regular MF to Replace", b: "Regular charges ~0.9%/yr hidden trail commission", m: "Existing ICICI Regular Large-Cap, Gold FoF, or Thematic MF earmarked to switch into low-TER Direct Index or Gold ETF." },
+  "timing & broker": { s: "Exact Window to Execute Switch", b: "Now (0 Tax / FY LTCG) vs Apr 1 Reset", m: "Tells whether to execute right now within tax-free LTCG / loss offset, or wait until April 1 reset while stopping new SIPs." },
+  "switch qty & amt": { s: "Units & Rupees Eligible to Move", b: "Matches B.1 / B.2 tax-free units", m: "Exact Regular MF units and rupee amount ready for tax-efficient switching." },
+  "target direct index / etf & est. qty": { s: "Recommended Low-Cost Passive Replacement", b: "Zero commission Index MF or Liquid ETF", m: "Target Nifty 50 / Nifty 500 Direct Index MF or GOLDBEES ETF plus estimated units/shares at live NAV/LTP." },
+  "principal (keep safe vs move)": { s: "Protected Buffer vs Moveable Excess (Rs.)", b: "Keep Emergency Floor untouched; move only excess", m: "Splits total balance into safeguarded emergency/low-slab rupees vs actionable excess eligible for higher post-tax yield." },
+  "maturity & auto-renew": { s: "FD Maturity Date & Auto-Renew Flag", b: "Disable Auto-Renew before maturity", m: "Shows days left to maturity so you never incur premature withdrawal penalty, and flags auto-renewals to turn off." },
+  "clear-cut verdict, safeguards & execute": { s: "FD vs MF Decision & Safety Checks", b: "Keep 0%-slab FDs; Move 30%-slab excess to Arbitrage/Loan", m: "States clearly whether to keep FD or move to Direct Arbitrage MF / prepay loan, plus DICGC Rs. 5L & Auto-Renew safeguards." },
   "demat etf": { s: "Exchange-Traded Fund Held in Demat", b: "Traded live on NSE like a stock", m: "Passive index or gold/silver ETF held in your ICICI/Zerodha demat account (with broker code if different)." },
   "broker / account": { s: "Where Units Are Held (ICICI vs Zerodha & PAN)", b: "Tells which login/account to place orders in", m: "Shows ICICI Direct (Self PAN) vs Zerodha (Self/Spouse PAN) and unit count so you execute in the right broker." },
   "ltp": { s: "Last Traded Price (Market Price Now)", b: "Compare LTP against NSE iNAV before buying", m: "Current live price on NSE. Never place a Market order on thin ETFs." },
@@ -3613,6 +3620,7 @@ def render_mutual_funds_page(data: dict) -> str:
         )
         qty_note = f'<div class="muted">{qty_v:g} units</div>' if qty_v > 0 else ""
         search_etf = f'{etf["symbol"]} {full_nm} {bsym} {ebrk}'.strip()
+        act_txt = str(etf.get("execution_action") or etf["status"])
         etf_rows_list.append(
             f'<tr class="etf-audit-row" data-name="{_e(search_etf)}" data-broker="{_e(ebrk_grp)}">'
             f'<td><div><strong>{_e(etf["symbol"])}</strong>{bsym_pill}</div>{name_note}<div class="muted">{_e(etf["asset_class"])}</div></td>'
@@ -3622,8 +3630,9 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<td class="num">{_e(inav_str)}</td>'
             f'<td class="num">{_e(prem_str)}</td>'
             f'<td class="num">{_e(spr_str)}</td>'
-            f'<td><span class="badge {badge_cls}">{_e(etf["status"])}</span>'
-            f' <a class="btn-xs btn-copy" href="https://www.nseindia.com/get-quotes/equity?symbol={_e(etf["symbol"])}" target="_blank" rel="noopener">NSE iNAV ↗</a></td>'
+            f'<td><div><span class="badge {badge_cls}">{_e(act_txt)}</span></div>'
+            f'<div class="muted" style="margin-top:3px">{_e(etf["status"])}</div>'
+            f'<div class="action-btns"><a class="btn-xs btn-copy" href="https://www.nseindia.com/get-quotes/equity?symbol={_e(etf["symbol"])}" target="_blank" rel="noopener">NSE iNAV ↗</a></div></td>'
             f'</tr>'
         )
     etf_rows_html = "".join(etf_rows_list)
@@ -3637,34 +3646,96 @@ def render_mutual_funds_page(data: dict) -> str:
     else:
         etf_rows_html = '<tr><td colspan="8" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
 
+    upgrade_rows_list = []
+    for ua in (pa.get("upgrade_actions") or []):
+        is_now = bool(ua.get("is_immediate"))
+        u_badge = _badge_for_action("SELL" if is_now else "TRIM", ua["timing"])
+        amt_show = ua["switch_val"] if ua["switch_units"] > 0 else ua["total_val"]
+        qty_info = (
+            f"Switch <strong>{ua['switch_units']:,.1f}u</strong> ({_inr(amt_show)})"
+            if ua["switch_units"] > 0
+            else f"Full Value <strong>{_inr(ua['total_val'])}</strong> (next FY)"
+        )
+        t_px_v = float(ua.get("target_price") or 0.0)
+        t_qty_v = int(ua.get("est_target_qty") or 0)
+        tgt_sub = (
+            f"At LTP Rs. {t_px_v:,.2f} → ~{t_qty_v:,d} sh ({ua['target_symbol']})"
+            if t_px_v > 0 and t_qty_v > 0 else _e(ua.get("reason", ""))
+        )
+        if is_now:
+            sw_q = ua["switch_units"] if ua["switch_units"] > 0 else 0.0
+            if ua.get("target_kind") == "ETF" and t_px_v > 0 and t_qty_v > 0:
+                buy_t_btn = _broker_action_buttons("Zerodha", ua["target_symbol"], "BUY", t_qty_v, t_px_v, label=f"Kite BUY {t_qty_v} {ua['target_symbol']}")
+            else:
+                buy_t_btn = f'<button type="button" class="btn-xs btn-coin" onclick="executeCoinAction({_e(json.dumps(ua["target_instrument"]))}, \'Deploy switched proceeds\')">Buy in Coin ↗</button>'
+            exec_u = (
+                f'<div class="action-btns">'
+                f'<button type="button" class="btn-xs btn-icici-sell" onclick="executeIciciMfSwitch({_e(json.dumps(ua["name"]))}, \'{sw_q:.3f}\')">Switch {sw_q:,.1f} ICICI</button>'
+                f'{buy_t_btn}'
+                f'</div>'
+            )
+        else:
+            exec_u = '<div class="muted" style="margin-top:4px">1) Stop ICICI SIP now · 2) Queue switch Apr 1 LTCG reset.</div>'
+        upgrade_rows_list.append(
+            f'<tr>'
+            f'<td><strong>{_e(ua["name"])}</strong><div style="margin-top:4px">{_render_broker_badge(ua["broker"], ua.get("b_short", ""))}</div></td>'
+            f'<td>{u_badge}</td>'
+            f'<td class="num">{qty_info}</td>'
+            f'<td><strong>{_e(ua["target_instrument"])}</strong><div class="muted">{_e(tgt_sub)}</div></td>'
+            f'<td>{exec_u}</td>'
+            f'</tr>'
+        )
+    upgrade_rows_html = "".join(upgrade_rows_list) or '<tr><td colspan="5" class="muted">All equity core holdings are already in Direct Index / low-cost active funds.</td></tr>'
+
     fd_cmp = mf.get("fd_vs_mf") or {}
     fd_cmp_rows_list = []
     for fr in (fd_cmp.get("rows") or []):
         rec_kind = fr.get("rec_kind", "KEEP")
-        badge_act = "INVEST" if rec_kind == "SHIFT" else ("SELL" if rec_kind == "PREPAY" else "HOLD")
+        badge_act = "INVEST" if rec_kind == "SHIFT" else ("SELL" if rec_kind == "PREPAY" else ("TRIM" if rec_kind == "KEEP_SPLIT" else "HOLD"))
         dl = fr.get("days_left")
-        mat_str = f"{fr['maturity_date']} ({dl}d)" if dl is not None and fr.get("maturity_date") else (fr.get("maturity_date") or "-")
+        mat_str = f"{fr['maturity_date']} ({dl}d)" if dl is not None and fr.get("maturity_date") else ("Liquid / Sweep (Immediate)" if not fr.get("maturity_date") else fr.get("maturity_date"))
+        mv_amt = float(fr.get("move_amt") or 0.0)
+        sg_amt = float(fr.get("safeguard_amt") or 0.0)
+        ex_c = float(fr.get("move_extra_cons_rs") or fr.get("extra_cons_rs") or 0.0)
+        ex_e = float(fr.get("move_extra_exempt_rs") or fr.get("extra_exempt_rs") or 0.0)
         extra_str = (
-            f"+{_inr(fr['extra_cons_rs'])}/yr (to +{_inr(fr['extra_exempt_rs'])})"
-            if fr.get("extra_cons_rs", 0) > 0 else "-"
+            f"+{_inr(ex_c)}/yr (to +{_inr(ex_e)})"
+            if mv_amt > 0 and ex_c > 0 else ("Matches or beats taxed Arbitrage" if rec_kind == "KEEP" else "-")
         )
-        coin_note = json.dumps(f"Shift {fr['fd_id']} on maturity")
+        split_html = ""
+        if sg_amt > 0 and mv_amt > 0:
+            split_html = f'<div class="muted">Keep Safe: <strong>{_inr(sg_amt)}</strong> · Move: <strong class="pos">{_inr(mv_amt)}</strong></div>'
+        elif mv_amt > 0:
+            split_html = f'<div class="muted">Move All: <strong class="pos">{_inr(mv_amt)}</strong></div>'
+        else:
+            split_html = f'<div class="muted">Keep Safe: <strong>{_inr(sg_amt)}</strong></div>'
+        coin_note = json.dumps(f"Deploy {_inr(mv_amt)} from {fr['fd_id']} into Direct Arbitrage MF")
         coin_btn = (
             f'<div class="action-btns"><button type="button" class="btn-xs btn-coin" '
-            f'onclick="executeCoinAction(\'Direct Arbitrage MF\', {_e(coin_note)})">Open Arbitrage in Coin ↗</button></div>'
-            if rec_kind in ("SHIFT", "KEEP_SPLIT") else ""
+            f'onclick="executeCoinAction(\'Direct Arbitrage MF\', {_e(coin_note)})">Shift {_inr(mv_amt)} to Arbitrage (Coin) ↗</button></div>'
+            if mv_amt > 0 else ""
         )
+        sg_note = str(fr.get("safeguard_note") or "")
+        ar_txt = str(fr.get("auto_renew") or "-")
+        if ar_txt.lower() in ("nan", "none", ""):
+            ar_txt = "No lock (Liquid)"
         fd_cmp_rows_list.append(
             f'<tr>'
             f'<td><strong>{_e(fr["fd_id"])}</strong> · {_e(fr["bank"])}<div class="muted">{_e(fr["holder"])} ({fr["eff_slab_pct"]:.0f}% slab) · {_e(fr["purpose"] or "General")}</div></td>'
-            f'<td class="num">{_inr(fr["principal"])}</td>'
-            f'<td class="num">{fr["gross_pct"]:.2f}%<div class="muted">Post-tax: <strong>{fr["post_tax_pct"]:.2f}%</strong></div></td>'
+            f'<td class="num"><strong>{_inr(fr["principal"])}</strong>{split_html}</td>'
+            f'<td class="num">{fr["gross_pct"]:.2f}%<div class="muted">Net: <strong>{fr["post_tax_pct"]:.2f}%</strong></div></td>'
             f'<td class="num pos">{fr["arb_ltcg_pct"]:.2f}% – {fr["arb_exempt_pct"]:.2f}%<div class="muted">{_e(extra_str)}</div></td>'
-            f'<td>{_e(mat_str)}<div class="muted">Auto-renew: {_e(fr.get("auto_renew") or "-")}</div></td>'
-            f'<td>{_badge_for_action(badge_act, fr["recommendation"])}<div class="muted">{_e(fr["rationale"])}</div>{coin_btn}</td>'
+            f'<td>{_e(mat_str)}<div class="muted">Auto-renew: {_e(ar_txt)}</div></td>'
+            f'<td>{_badge_for_action(badge_act, fr.get("winner_label") or fr["recommendation"])}'
+            f'<div style="font-size:12px;margin-top:4px">{_e(fr["rationale"])}</div>'
+            f'<div class="muted" style="margin-top:3px"><strong>Safeguard:</strong> {_e(sg_note)}</div>{coin_btn}</td>'
             f'</tr>'
         )
     fd_cmp_rows_html = "".join(fd_cmp_rows_list) or '<tr><td colspan="6" class="muted">No Fixed Deposits loaded in data/inbox/fixed_deposits.csv.</td></tr>'
+    sg_rules_html = "".join(
+        f'<div class="alert-item {"alert-warn" if idx == 1 else ""}">{_e(rule)}</div>'
+        for idx, rule in enumerate(fd_cmp.get("safeguard_rules") or [])
+    )
 
     passive_switch_alert = (
         f'<div class="alert-item alert-warn" style="margin-bottom:12px"><strong>Passive Upgrade Opportunity ({pa.get("switch_to_index_count", 0)} funds):</strong> Move Regular Large-Cap / Gold-Silver FoF / Thematic holdings into low-TER Direct Index (`Nifty 50` / `Nifty 500`) or Direct Gold/Silver ETFs (`GOLDBEES` / `SILVERBEES`) as LTCG room opens.</div>'
@@ -3939,52 +4010,59 @@ def render_mutual_funds_page(data: dict) -> str:
     <section id="mf-passive-audit" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">D. Passive Core &amp; ETF Due-Diligence Audit (Passive Guide Framework)</h2>
-          <p class="card-sub">Execution guideline: Check Core Index vs. Thematic share (D.1), inspect NSE iNAV &amp; Bid-Ask Spread &le; 0.50% before Limit orders (D.2), and follow Passive Rules (D.3).</p>
+          <h2 class="card-title">D. Passive Core &amp; ETF Step-by-Step Execution Plan</h2>
+          <p class="card-sub">Execution guideline: Execute Step 1–2 switches now (within 0-tax loss offset &amp; FY LTCG room), queue Step 3 for Apr 1 reset, keep Liquid ETFs via Limit orders near iNAV, and stop adding thin-turnover ETFs.</p>
         </div>
       </div>
       {passive_switch_alert}
-      <h3 style="margin:4px 0 8px;font-size:14.5px">D.1 Core Index vs. Active &amp; Precious Metals Allocation</h3>
+      <h3 style="margin:4px 0 8px;font-size:14.5px">D.1 Core Passive Mix &amp; Execution Budgets</h3>
       <section class="kpi-grid" style="margin-bottom:14px">
         <div class="kpi-card"><div class="kpi-label">Passive Core Index Share</div><div class="kpi-val">{pa.get('passive_core_pct', 0):.1f}%</div><div class="kpi-note">{_inr(pa.get('passive_eq_val', 0))} of Equity MFs + ETFs</div></div>
-        <div class="kpi-card"><div class="kpi-label">Active Eq / Hybrid MFs</div><div class="kpi-val">{_inr(pa.get('active_eq_mf_val', 0))}</div><div class="kpi-note">Reserve active for Flexi/Mid/Small caps</div></div>
-        <div class="kpi-card"><div class="kpi-label">Thematic Satellites</div><div class="kpi-val">{_inr(pa.get('thematic_val', 0))}</div><div class="kpi-note">Keep &le; 10%; monitor cycle timing</div></div>
-        <div class="kpi-card"><div class="kpi-label">Gold &amp; Silver Holdings</div><div class="kpi-val">{_inr(pa.get('gold_silver_val', 0))}</div><div class="kpi-note">Target band: ~10–20% precious metals</div></div>
+        <div class="kpi-card"><div class="kpi-label">Execute Now (Loss + FY LTCG)</div><div class="kpi-val pos">{_inr(pa.get('immediate_switch_rs', 0))}</div><div class="kpi-note">Ready to switch today with 0 tax</div></div>
+        <div class="kpi-card"><div class="kpi-label">Queue Apr 1 (Stop SIPs Now)</div><div class="kpi-val">{_inr(pa.get('apr1_switch_rs', 0))}</div><div class="kpi-note">Hold until FY LTCG reset</div></div>
+        <div class="kpi-card"><div class="kpi-label">Gold &amp; Silver Holdings</div><div class="kpi-val">{_inr(pa.get('gold_silver_val', 0))}</div><div class="kpi-note">Target band: ~10–20% (prefer ETF over FoF)</div></div>
       </section>
-      <h3 style="margin:0 0 8px;font-size:14.5px">D.2 Demat ETF Liquidity, Broker Location &amp; iNAV Execution Check</h3>
-      <div class="table-wrap" style="margin-bottom:12px">
+      <h3 style="margin:0 0 8px;font-size:14.5px">D.2 Step-by-Step Regular MF → Direct Index / Gold ETF Execution Table</h3>
+      <div class="table-wrap" style="margin-bottom:16px">
+        <table>
+          <thead><tr><th>Regular Fund to Exit</th><th>Timing &amp; Broker</th><th class="num">Switch Qty &amp; Amt</th><th>Target Direct Index / ETF &amp; Est. Qty</th><th>Status &amp; Execute</th></tr></thead>
+          <tbody>{upgrade_rows_html}</tbody>
+        </table>
+      </div>
+      <h3 style="margin:0 0 8px;font-size:14.5px">D.3 Demat ETF Execution Rules (Hold Liquid vs. Route New Buys to Direct MF)</h3>
+      <div class="table-wrap">
         <table>
           <thead><tr><th>Demat ETF</th><th>Broker / Account</th><th class="num">Value</th><th class="num">LTP</th><th class="num">NSE iNAV</th><th class="num">Prem / Disc</th><th class="num">Bid-Ask Spread</th><th>Execution Guidance</th></tr></thead>
           <tbody>{etf_rows_html}</tbody>
         </table>
-      </div>
-      <h3 style="margin:0 0 8px;font-size:14.5px">D.3 Passive Investing Execution Checklist</h3>
-      <div class="alert-list">
-        <div class="alert-item"><strong>1. Large-Cap = Passive Core:</strong> Prefer low-TER Direct Nifty 50 / Nifty 100 / Nifty 500 Index Funds over Regular or high-fee active Large-Cap funds.</div>
-        <div class="alert-item"><strong>2. Check Tracking Difference &amp; Tracking Error:</strong> Diff / TE columns in Section B.5 measure annualized return gap vs. Nifty 50 Direct and daily replication consistency.</div>
-        <div class="alert-item"><strong>3. ETF vs. FoF:</strong> Buy liquid ETFs on Kite/ICICI using Limit orders near iNAV with spread &le; 0.50% rather than paying Regular Gold/Silver FoF layers.</div>
       </div>
     </section>
 
     <section id="mf-fd-vs-mf" class="card">
       <div class="card-header">
         <div>
-          <h2 class="card-title">E. Fixed Deposit vs. Mutual Fund Post-Tax Yield &amp; Maturity Plan</h2>
-          <p class="card-sub">Execution guideline: Compare each FD's post-tax yield at the holder's slab vs. Direct Arbitrage MF (~{fd_cmp.get('arb_gross_pct', 7.0):.1f}% gross → {fd_cmp.get('arb_post_tax_ltcg_pct', 6.13):.2f}% after 12.5% LTCG / {fd_cmp.get('arb_post_tax_exempt_pct', 7.0):.2f}% within Rs. 1.25L exempt LTCG) and act at FD maturity.</p>
+          <h2 class="card-title">E. Fixed Deposit vs. Mutual Fund Execution &amp; Safeguard Plan</h2>
+          <p class="card-sub">Clear-cut verdict: Self at {fd_cmp.get('self_slab_pct', 30):.0f}% slab shifts excess cash above the Emergency Buffer to Direct Arbitrage MF ({fd_cmp.get('arb_post_tax_ltcg_pct', 6.13):.2f}%–{fd_cmp.get('arb_post_tax_exempt_pct', 7.0):.2f}% net){f" or prepays {fd_cmp['top_loan_name']} ({fd_cmp['top_loan_rate']:.2f}%)" if fd_cmp.get('top_loan_name') else ""}{f"; Spouse at {fd_cmp['spouse_slab_pct']:.0f}% slab keeps 6%+ FDs until maturity" if fd_cmp.get('spouse_slab_pct') is not None else ""}.</p>
         </div>
       </div>
+      <div class="alert-item alert-ok" style="margin-bottom:14px">
+        <strong>Clear Verdict (Which Is Better &amp; Why):</strong> {_e(fd_cmp.get('winner_verdict') or '')}
+      </div>
       <section class="kpi-grid" style="margin-bottom:14px">
-        <div class="kpi-card"><div class="kpi-label">Total Fixed Deposits</div><div class="kpi-val">{_inr(fd_cmp.get('total_principal', 0))}</div><div class="kpi-note">Weighted gross {fd_cmp.get('weighted_gross_pct', 0):.2f}%</div></div>
-        <div class="kpi-card"><div class="kpi-label">Weighted FD Post-Tax</div><div class="kpi-val">{fd_cmp.get('weighted_post_tax_pct', 0):.2f}%</div><div class="kpi-note">Self {fd_cmp.get('self_slab_pct', 30):.0f}% slab{f" · Spouse {fd_cmp['spouse_slab_pct']:.0f}%" if fd_cmp.get('spouse_slab_pct') is not None else ""}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Post-Tax Gain vs. FD</div><div class="kpi-val pos">+{_inr(fd_cmp.get('total_extra_conservative_rs', 0))}/yr</div><div class="kpi-note">Up to +{_inr(fd_cmp.get('total_extra_exempt_rs', 0))}/yr within Rs. 1.25L LTCG</div></div>
-        <div class="kpi-card"><div class="kpi-label">Actionable FDs</div><div class="kpi-val">{fd_cmp.get('shift_count', 0)}</div><div class="kpi-note">Shift to Arbitrage MF / Prepay Loan at maturity</div></div>
+        <div class="kpi-card"><div class="kpi-label">Safeguarded Emergency Buffer</div><div class="kpi-val">{_inr(fd_cmp.get('protected_emergency_rs', 0))}</div><div class="kpi-note">Keep T+0 / T+1 accessible (never in equity)</div></div>
+        <div class="kpi-card"><div class="kpi-label">Move Now (Self Excess Cash)</div><div class="kpi-val pos">{_inr(fd_cmp.get('actionable_move_rs', 0))}</div><div class="kpi-note">Earns +{_inr(fd_cmp.get('move_extra_cons_rs', 0))}/yr (to +{_inr(fd_cmp.get('move_extra_exempt_rs', 0))}/yr) in Arbitrage</div></div>
+        <div class="kpi-card"><div class="kpi-label">Keep Till Maturity (0%-Slab FD)</div><div class="kpi-val">{_inr(fd_cmp.get('keep_fd_rs', 0))}</div><div class="kpi-note">Hold to maturity (disable auto-renew)</div></div>
+        <div class="kpi-card"><div class="kpi-label">Total FD &amp; Cash Pool</div><div class="kpi-val">{_inr(fd_cmp.get('total_principal', 0))}</div><div class="kpi-note">Weighted post-tax {fd_cmp.get('weighted_post_tax_pct', 0):.2f}% vs Arbitrage {fd_cmp.get('arb_post_tax_ltcg_pct', 6.13):.2f}%–{fd_cmp.get('arb_post_tax_exempt_pct', 7.0):.2f}%</div></div>
       </section>
-      <div class="table-wrap">
+      <h3 style="margin:0 0 8px;font-size:14.5px">E.1 Account-by-Account FD / Cash Decision &amp; Execution Table</h3>
+      <div class="table-wrap" style="margin-bottom:14px">
         <table>
-          <thead><tr><th>FD &amp; Holder</th><th class="num">Principal</th><th class="num">FD Gross / Net</th><th class="num">Direct Arbitrage MF (Net)</th><th>Maturity</th><th>Recommendation &amp; Execute</th></tr></thead>
+          <thead><tr><th>FD &amp; Holder</th><th class="num">Principal (Keep Safe vs Move)</th><th class="num">FD Gross / Net</th><th class="num">Direct Arbitrage MF (Net)</th><th>Maturity &amp; Auto-Renew</th><th>Clear-Cut Verdict, Safeguards &amp; Execute</th></tr></thead>
           <tbody>{fd_cmp_rows_html}</tbody>
         </table>
       </div>
+      <h3 style="margin:0 0 8px;font-size:14.5px">E.2 Mandatory Capital Safeguards (Where to Protect Money)</h3>
+      <div class="alert-list">{sg_rules_html}</div>
     </section>
 
     <section id="mf-tax-playbook" class="card">
