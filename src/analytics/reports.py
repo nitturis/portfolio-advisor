@@ -623,6 +623,188 @@ def _fifo_tax_info(sym: str, broker: str, ledger_per_sym: dict[str, dict]) -> di
     }
 
 
+def _classify_sip_decision(
+    sym: str,
+    row: dict,
+    fund: dict | None,
+    q_eval: dict | None,
+    unique_eq_count: int,
+    net_worth_base: float,
+    is_dup: bool = False,
+) -> dict:
+    """Apply Guideline 5: separate fresh SIP decision (`CONTINUE`/`PAUSE`/`STOP`) from share exits."""
+    f = fund or {}
+    qe = q_eval or {}
+    asset = str(row.get("asset") or "Direct Equity")
+    act_kind = str(row.get("action_kind") or "HOLD").upper()
+    q_kind = str(qe.get("action_kind") or "HOLD").upper()
+    q_call = str(qe.get("final_call") or "")
+    q_score = int(qe.get("score") or 0)
+    qual_score = qe.get("quality_score")
+    traj = str(qe.get("trajectory") or "")
+    val = float(row.get("val") or 0.0)
+    is_sip = bool(row.get("is_sip_active"))
+    pct_nw = (val / net_worth_base * 100.0) if net_worth_base > 0 else 0.0
+
+    if asset != "Direct Equity":
+        return {
+            "sip_kind": "CONTINUE",
+            "sip_call": "SIP: CONTINUE",
+            "sip_reason": "Core index/ETF diversifier — accumulate per goal allocation",
+        }
+
+    if act_kind == "SELL" or q_kind == "SELL" or f.get("eps_negative") or q_score < 40:
+        return {
+            "sip_kind": "STOP",
+            "sip_call": "SIP: STOP",
+            "sip_reason": "Deteriorating earnings/ROCE — stop SIP & exit existing shares",
+        }
+
+    if is_dup:
+        return {
+            "sip_kind": "STOP",
+            "sip_call": "SIP: STOP",
+            "sip_reason": "Cross-account duplicate — consolidate in one PAN before adding",
+        }
+
+    if traj == "STRUCTURAL DETERIORATION" or (q_kind == "TRIM" and qual_score is not None and qual_score < 55):
+        return {
+            "sip_kind": "STOP",
+            "sip_call": "SIP: STOP",
+            "sip_reason": "Declining ROCE/margins — stop new SIP additions",
+        }
+
+    pe = f.get("pe")
+    sec_pe = f.get("sector_pe")
+    dd = f.get("pct_from_52w_high")
+    expensive = (
+        q_call == "PART-TRIM 25%"
+        or (pe is not None and pe > 65 and (dd is None or dd > -10.0))
+        or (pe is not None and sec_pe is not None and sec_pe > 0 and pe > sec_pe * 1.4)
+    )
+    if expensive:
+        return {
+            "sip_kind": "PAUSE",
+            "sip_call": "SIP: PAUSE",
+            "sip_reason": "Expensive valuation — pause fresh SIPs while holding/trimming shares",
+        }
+
+    if pct_nw >= 8.0:
+        return {
+            "sip_kind": "PAUSE",
+            "sip_call": "SIP: PAUSE",
+            "sip_reason": f"Concentration {pct_nw:.1f}% >= 8% NW cap — halt further buys",
+        }
+
+    if q_kind in ("TRIM", "VERIFY") or traj == "CYCLICAL WEAKNESS" or q_score < 65:
+        return {
+            "sip_kind": "PAUSE",
+            "sip_call": "SIP: PAUSE",
+            "sip_reason": "Weak earnings/cyclical uncertainty — pause SIP & monitor quarters",
+        }
+
+    if unique_eq_count > 20 and (is_sip or val < 25000.0):
+        return {
+            "sip_kind": "PAUSE",
+            "sip_call": "SIP: PAUSE",
+            "sip_reason": "Good business, but >20 stock cap — route fresh SIPs to Direct MFs",
+        }
+
+    return {
+        "sip_kind": "CONTINUE",
+        "sip_call": "SIP: CONTINUE",
+        "sip_reason": "Strong quality & reasonable valuation — eligible for continued SIP",
+    }
+
+
+def _build_sector_summary(
+    eq: pd.DataFrame,
+    fund_map: dict[str, dict],
+    row_by_sym: dict[str, dict],
+    net_worth_base: float,
+) -> tuple[list[dict], list[dict]]:
+    """Aggregate Direct Equity exposure by NSE industry/sector for Rule C concentration checks."""
+    if eq is None or eq.empty:
+        return [], []
+    deq = eq[eq["asset_class"] == "Direct Equity"]
+    if deq.empty:
+        return [], []
+
+    by_sym = deq.groupby("symbol").agg(
+        invested=("invested_value", "sum"),
+        val=("current_value", "sum"),
+        pnl=("unrealized_pnl", "sum"),
+    ).reset_index()
+    total_eq_val = float(by_sym["val"].sum() or 0.0)
+
+    grouped: dict[str, dict] = {}
+    for _, sr in by_sym.iterrows():
+        sym = str(sr["symbol"] or "").strip().upper()
+        if not sym:
+            continue
+        sector = str((fund_map.get(sym) or {}).get("industry") or "Unclassified").strip() or "Unclassified"
+        entry = grouped.setdefault(
+            sector,
+            {
+                "sector": sector,
+                "stock_count": 0,
+                "invested": 0.0,
+                "val": 0.0,
+                "pnl": 0.0,
+                "stocks": [],
+                "sell_trim_count": 0,
+                "stop_sip_count": 0,
+            },
+        )
+        r_meta = row_by_sym.get(sym) or {}
+        act_kind = str(r_meta.get("action_kind") or "HOLD").upper()
+        sip_kind = str(r_meta.get("sip_kind") or "PAUSE").upper()
+        entry["stock_count"] += 1
+        entry["invested"] += float(sr["invested"] or 0.0)
+        entry["val"] += float(sr["val"] or 0.0)
+        entry["pnl"] += float(sr["pnl"] or 0.0)
+        entry["stocks"].append({
+            "symbol": sym,
+            "val": float(sr["val"] or 0.0),
+            "action_kind": act_kind,
+            "sip_kind": sip_kind,
+        })
+        if act_kind in ("SELL", "TRIM"):
+            entry["sell_trim_count"] += 1
+        if sip_kind == "STOP":
+            entry["stop_sip_count"] += 1
+
+    rows: list[dict] = []
+    alerts: list[dict] = []
+    for sec, g in grouped.items():
+        val_f = g["val"]
+        inv_f = g["invested"]
+        pnl_f = g["pnl"]
+        pct_eq = (val_f / total_eq_val * 100.0) if total_eq_val > 0 else 0.0
+        pct_nw = (val_f / net_worth_base * 100.0) if net_worth_base > 0 else 0.0
+        pnl_pct = (pnl_f / inv_f * 100.0) if inv_f > 0 else 0.0
+        g["stocks"].sort(key=lambda x: -x["val"])
+        is_crit = (pct_eq >= 20.0) or (g["stock_count"] >= 4 and pct_eq >= 10.0)
+        is_watch = (not is_crit) and (pct_eq >= 12.0 or g["stock_count"] >= 3)
+        status = "HIGH (>20% / >=4)" if is_crit else ("WATCH (12-20% / >=3)" if is_watch else "BALANCED")
+        item = {
+            **g,
+            "pct_eq": round(pct_eq, 1),
+            "pct_nw": round(pct_nw, 1),
+            "pnl_pct": round(pnl_pct, 1),
+            "status": status,
+            "alert": is_crit or is_watch,
+            "is_crit": is_crit,
+        }
+        rows.append(item)
+        if item["alert"]:
+            alerts.append(item)
+
+    rows.sort(key=lambda x: (-x["val"], -x["stock_count"], x["sector"]))
+    alerts.sort(key=lambda x: (-int(x["is_crit"]), -x["val"]))
+    return rows, alerts
+
+
 def build_stocks_data(
     holdings: pd.DataFrame,
     profile: dict,
@@ -976,13 +1158,41 @@ def build_stocks_data(
             ai_v["valuation_label"] = q_eval["valuation_label"]
         return ai_v, q_eval
 
+    row_by_sym: dict[str, dict] = {}
     for row_list in (loss_tails, micro_gains, core_positions, cross_accounts):
+        is_dup_list = row_list is cross_accounts
         for r in row_list:
             sym_k = str(r.get("symbol") or "").upper()
             ctx = holding_lookup.get(sym_k, r)
             ai_v, q_eval = _enrich_ai_with_quant(sym_k, ctx)
+            f_sym = fund_map.get(sym_k) or {}
+            asset_lbl = str(r.get("asset") or "Direct Equity")
+            sector = (
+                str(f_sym.get("industry") or "Unclassified").strip() or "Unclassified"
+                if asset_lbl == "Direct Equity"
+                else "ETF / Gold / Index"
+            )
+            sip_dec = _classify_sip_decision(
+                sym_k,
+                r,
+                f_sym,
+                q_eval,
+                unique_eq_count=unique_eq_count,
+                net_worth_base=net_worth_base,
+                is_dup=is_dup_list,
+            )
             r["ai_verdict"] = ai_v
             r["quant_eval"] = q_eval
+            r["sector"] = sector
+            r.update(sip_dec)
+            row_by_sym.setdefault(sym_k, r)
+
+    sector_summary, sector_alerts = _build_sector_summary(
+        eq=eq,
+        fund_map=fund_map,
+        row_by_sym=row_by_sym,
+        net_worth_base=net_worth_base,
+    )
 
     pre_exit_prompts: list[dict] = []
     seen_p: set[str] = set()
@@ -1031,6 +1241,8 @@ def build_stocks_data(
         "loss_by_bucket": loss_by_bucket,
         "micro_gains": micro_gains,
         "core_positions": core_positions,
+        "sector_summary": sector_summary,
+        "sector_alerts": sector_alerts,
         "pre_exit_prompts": pre_exit_prompts,
         "verifications": verif_map,
     }

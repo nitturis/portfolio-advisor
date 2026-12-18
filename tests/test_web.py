@@ -94,6 +94,7 @@ class WebDashboardTests(unittest.TestCase):
                     "symbols": {
                         "BAJAJELEC": {
                             "symbol": "BAJAJELEC",
+                            "industry": "Household Appliances",
                             "pe": -1,
                             "sector_pe": 35,
                             "roce": 2.9,
@@ -108,6 +109,7 @@ class WebDashboardTests(unittest.TestCase):
                         },
                         "INFY": {
                             "symbol": "INFY",
+                            "industry": "Computers - Software",
                             "pe": 25.0,
                             "sector_pe": 28.0,
                             "fii_dii_total_pct": 52.0,
@@ -222,6 +224,13 @@ class WebDashboardTests(unittest.TestCase):
         self.assertLess(page2.index("B. Non-Loss Micro-Positions"), page2.index("C. Core Stock &amp; ETF Positions"))
         self.assertLess(page2.index("C. Core Stock &amp; ETF Positions"), page2.index("D. Cross-Account Holdings"))
         self.assertIn('id="sig-modal"', page2)
+        self.assertIn('id="sector-concentration"', page2)
+        self.assertIn("Household Appliances", page2)
+        self.assertIn("Computers - Software", page2)
+        self.assertIn('id="sector-filter"', page2)
+        self.assertIn('id="sip-filter"', page2)
+        self.assertIn("SIP: STOP", page2)
+        self.assertIn("SIP: CONTINUE", page2)
         self.assertIn('class="sig-pill', page2)
         self.assertIn("explainSignal(", page2)
 

@@ -27,6 +27,19 @@ def _badge_for_action(action_kind: str, label: str) -> str:
     return f'<span class="badge {cls}">{_e(label)}</span>'
 
 
+def _render_sip_badge(sip_kind: str, sip_call: str, sip_reason: str = "") -> str:
+    cls_map = {
+        "CONTINUE": "badge-hold",
+        "PAUSE": "badge-trim",
+        "STOP": "badge-sell",
+    }
+    cls = cls_map.get(str(sip_kind or "").upper(), "badge-neutral")
+    lbl = sip_call or f"SIP: {sip_kind or 'PAUSE'}"
+    rsn = str(sip_reason or "").strip()
+    rsn_html = f'<div class="muted" style="font-size:11px;margin-top:2px">{_e(rsn)}</div>' if rsn else ""
+    return f'<div style="margin-bottom:4px" title="{_e(rsn)}"><span class="badge {cls}">{_e(lbl)}</span>{rsn_html}</div>'
+
+
 def _render_llm_selector_options(llm_info: dict | None) -> str:
     info = llm_info or {}
     default_id = str(info.get("default_provider") or "ollama").strip().lower()
@@ -1911,6 +1924,58 @@ def render_stocks_page(data: dict) -> str:
             f'<div class="alert-item alert-ok"><strong>Single-Stock Concentration (&le; 8% Cap):</strong> '
             f'Passed — largest Direct Equity <strong>{_e(top["symbol"])}</strong> is <strong>{top["pct_nw"]:.1f}%</strong> ({_inr(top["val"])}).</div>'
         )
+    sec_alerts = st.get("sector_alerts") or []
+    if sec_alerts:
+        sec_str = " · ".join(
+            f"{_e(a['sector'])}: {a['stock_count']} stocks ({a['pct_eq']:.1f}% eq / {_inr(a['val'])})"
+            for a in sec_alerts[:4]
+        )
+        guardrails_html.append(
+            f'<div class="alert-item alert-warn"><strong>[SECTOR CONCENTRATION ALERT (Rule C)]</strong> '
+            f'{sec_str}. Avoid adding new single-stock SIPs into crowded sectors.</div>'
+        )
+    elif st.get("sector_summary"):
+        guardrails_html.append(
+            '<div class="alert-item alert-ok"><strong>Sector Concentration (Rule C):</strong> '
+            'No Direct Equity sector exceeds 20% or 4+ crowded positions.</div>'
+        )
+
+    sec_summary = st.get("sector_summary") or []
+    sec_rows_list: list[str] = []
+    for sr in sec_summary:
+        sec_name = str(sr["sector"])
+        sec_pnl_cls = "pos" if sr["pnl"] >= 0 else "neg"
+        st_cls = "SELL" if sr.get("is_crit") else ("TRIM" if sr.get("alert") else "HOLD")
+        chips = []
+        for item in (sr.get("stocks") or [])[:7]:
+            ak = item["action_kind"]
+            tag_c = f" ({ak})" if ak in ("SELL", "TRIM") else ""
+            chips.append(f'{_e(item["symbol"])}{_e(tag_c)}')
+        extra_cnt = max(0, len(sr.get("stocks") or []) - 7)
+        if extra_cnt > 0:
+            chips.append(f"+{extra_cnt} more")
+        sec_stocks_str = ", ".join(chips)
+        stop_note = f"{sr['stop_sip_count']} Stop SIP" if sr.get("stop_sip_count") else "OK"
+        sec_json = _e(json.dumps(sec_name))
+        sec_rows_list.append(
+            f'<tr class="sec-row" data-sector="{_e(sec_name)}" style="cursor:pointer" onclick="setSectorFilter({sec_json})">'
+            f'<td><strong>{_e(sec_name)}</strong><div class="muted">{sec_stocks_str}</div></td>'
+            f'<td class="num"><strong>{sr["stock_count"]}</strong></td>'
+            f'<td class="num">{_inr(sr["invested"])}</td>'
+            f'<td class="num"><strong>{_inr(sr["val"])}</strong></td>'
+            f'<td class="num {sec_pnl_cls}">{_inr(sr["pnl"], True)}<div class="muted">({sr["pnl_pct"]:+.1f}%)</div></td>'
+            f'<td class="num"><strong>{sr["pct_eq"]:.1f}%</strong><div class="muted">{sr["pct_nw"]:.1f}% NW</div></td>'
+            f'<td>{_badge_for_action(st_cls, sr["status"])}<div class="muted" style="font-size:11px;margin-top:3px">{sr["sell_trim_count"]} Sell/Trim · {_e(stop_note)}</div></td>'
+            f'</tr>'
+        )
+    sec_rows_html = "".join(sec_rows_list) or '<tr><td colspan="7" class="muted">No Direct Equity sectors found.</td></tr>'
+    all_sectors = [str(sr["sector"]) for sr in sec_summary]
+    if any(r.get("sector") == "ETF / Gold / Index" for r in st.get("core_positions", [])):
+        all_sectors.append("ETF / Gold / Index")
+    sec_filter_opts = '<option value="ALL">All Sectors</option>' + "".join(
+        f'<option value="{_e(s_nm)}">{_e(s_nm)}</option>'
+        for s_nm in all_sectors
+    )
 
     # Cross-account rows
     cross_rows = []
@@ -1929,22 +1994,25 @@ def render_stocks_page(data: dict) -> str:
         amt_txt = _inr(p["sell_amt"]) if p["sell_qty"] > 0 else f"Hold (opt. trim {p['part_qty']} sh)"
         cross_tax = f'<div class="muted">FIFO: {_e(p["tax_lot_note"])}</div>' if p.get("tax_lot_note") else ""
         ai_chip = _render_ai_gist_chip(p.get("ai_verdict"), sym)
+        sec_lbl = str(p.get("sector") or "Unclassified")
+        sip_html = _render_sip_badge(p.get("sip_kind", "STOP"), p.get("sip_call", "SIP: STOP"), p.get("sip_reason", ""))
         sym_html = _render_stock_title(
             sym,
             company_name=p.get("company_name", ""),
             broker_symbol=p.get("broker_symbol", ""),
             isin=p.get("isin", ""),
             extra_codes=p.get("broker_codes_str", ""),
+            subtitle=f"Sector: {sec_lbl}",
         )
         s_blob = _stock_search_blob(
-            sym, p.get("company_name", ""), p.get("broker_symbol", ""), p.get("isin", ""), p.get("broker_codes_str", "")
+            sym, p.get("company_name", ""), p.get("broker_symbol", ""), p.get("isin", ""), f'{p.get("broker_codes_str", "")} {sec_lbl}'
         )
         cross_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{bucket_tag}">'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{bucket_tag}" data-sector="{_e(sec_lbl)}" data-sip="{_e(p.get("sip_kind", "STOP"))}">'
             f'<td>{sym_html}{cross_tax}</td>'
             f'<td>{_e(p["s_str"])}</td>'
             f'<td>{_e(p["w_str"])}</td>'
-            f'<td>{_badge_for_action(act_kind, p["action"])}</td>'
+            f'<td>{sip_html}{_badge_for_action(act_kind, "Shares: " + p["action"])}</td>'
             f'<td><strong>{p["sell_qty"] if p["sell_qty"] > 0 else "HOLD"}</strong> <span class="muted">{_e(amt_txt)}</span>{btn_html}</td>'
             f'<td class="sig">{_badge_for_verdict(p["signal"]["verdict"], sym, p["signal"]["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, p["signal"]["verdict"], p["signal"]["summary"])}</div>{ai_chip}</td>'
             f'<td class="sig">{_e(p["rationale"])}</td>'
@@ -1973,20 +2041,23 @@ def render_stocks_page(data: dict) -> str:
         inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
         pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
         rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">View Recommendation ↗</a></div>'
+        sec_lbl = str(r.get("sector") or "Unclassified")
+        sip_html = _render_sip_badge(r.get("sip_kind", "PAUSE"), r.get("sip_call", "SIP: PAUSE"), r.get("sip_reason", ""))
         sym_html = _render_stock_title(
             sym,
             company_name=r.get("company_name", ""),
             broker_symbol=r.get("broker_symbol", ""),
             isin=r.get("isin", ""),
             broker=r.get("broker", ""),
+            subtitle=f"Sector: {sec_lbl}",
         )
-        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""))
+        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""), sec_lbl)
         loss_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}" data-sector="{_e(sec_lbl)}" data-sip="{_e(r.get("sip_kind", "PAUSE"))}">'
             f'<td>{sym_html}</td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
             f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
-            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
+            f'<td>{sip_html}{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
             f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
             f'<td class="num neg">{_inr(r["pnl"], True)}<div class="muted">({pnl_pct:+.1f}%)</div></td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}{risk_badge}</td>'
@@ -2013,20 +2084,23 @@ def render_stocks_page(data: dict) -> str:
         inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
         pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
         rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">View Recommendation ↗</a></div>'
+        sec_lbl = str(r.get("sector") or "Unclassified")
+        sip_html = _render_sip_badge(r.get("sip_kind", "PAUSE"), r.get("sip_call", "SIP: PAUSE"), r.get("sip_reason", ""))
         sym_html = _render_stock_title(
             sym,
             company_name=r.get("company_name", ""),
             broker_symbol=r.get("broker_symbol", ""),
             isin=r.get("isin", ""),
             broker=r.get("broker", ""),
+            subtitle=f"Sector: {sec_lbl}",
         )
-        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""))
+        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""), sec_lbl)
         micro_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}" data-sector="{_e(sec_lbl)}" data-sip="{_e(r.get("sip_kind", "PAUSE"))}">'
             f'<td>{sym_html}</td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
             f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
-            f'<td>{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
+            f'<td>{sip_html}{_badge_for_action(act_kind, act_label)}{btn_html}{rec_link}</td>'
             f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
             f'<td class="num pos">{_inr(r["pnl"], True)}<div class="muted">({pnl_pct:+.1f}%)</div></td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}</td>'
@@ -2057,23 +2131,25 @@ def render_stocks_page(data: dict) -> str:
         inv_val = float(r.get("invested") or max(0.0, r["val"] - r["pnl"]))
         pnl_pct = float(r.get("pnl_pct") or ((r["pnl"] / inv_val * 100.0) if inv_val > 0 else 0.0))
         rec_link = f'<div style="margin-top:4px"><a href="/ai-audit?symbol={_e(sym)}#ai-res-{_e(sym)}" class="muted" style="text-decoration:underline">Final Recommendation ↗</a></div>'
+        sec_lbl = str(r.get("sector") or "Unclassified")
+        sip_html = _render_sip_badge(r.get("sip_kind", "PAUSE"), r.get("sip_call", "SIP: PAUSE"), r.get("sip_reason", ""))
         sym_html = _render_stock_title(
             sym,
             company_name=r.get("company_name", ""),
             broker_symbol=r.get("broker_symbol", ""),
             isin=r.get("isin", ""),
             broker=r.get("broker", ""),
-            subtitle=r["asset"],
+            subtitle=f"{r['asset']} · {sec_lbl}",
         )
-        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""))
+        s_blob = _stock_search_blob(sym, r.get("company_name", ""), r.get("broker_symbol", ""), r.get("isin", ""), sec_lbl)
         core_rows.append(
-            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}">'
+            f'<tr class="stock-row" data-symbol="{_e(sym)}" data-search="{_e(s_blob)}" data-action="{act_kind}" data-pan="{pan_tag}" data-sector="{_e(sec_lbl)}" data-sip="{_e(r.get("sip_kind", "PAUSE"))}">'
             f'<td>{sym_html}</td>'
             f'<td>{_e(r["b_short"])}{tax_sub}</td>'
             f'<td class="num">{r["qty"]}<div class="muted">Buy Rs. {avg_buy:,.1f} / LTP {r["ltp"]:,.1f}</div></td>'
             f'<td class="num">{_inr(r["val"])}<div class="muted">Inv: {_inr(inv_val)}</div></td>'
             f'<td class="num {pnl_cls}">{_inr(r["pnl"], True)}<div class="muted">({pnl_pct:+.1f}%)</div></td>'
-            f'<td>{_badge_for_action(act_kind, rec_txt)}{btn_html}{rec_link}</td>'
+            f'<td>{sip_html}{_badge_for_action(act_kind, rec_txt)}{btn_html}{rec_link}</td>'
             f'<td>{_badge_for_verdict(r["verdict"], sym, r["summary"])}<div style="margin-top:4px">{_render_signal_pills(sym, r["verdict"], r["summary"])}</div>{ai_chip}</td>'
             f'</tr>'
         )
@@ -2121,6 +2197,20 @@ def render_stocks_page(data: dict) -> str:
       <div class="alert-list">{''.join(guardrails_html)}</div>
     </section>
 
+    <details id="sector-concentration" class="card" open>
+      <summary style="cursor:pointer;font-weight:700">Sector Concentration &amp; Basket Exposure (Rule C · {len(sec_summary)} Direct Equity Sectors) — Click any sector row to filter tables</summary>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0">
+        <span class="muted">Guideline 5 separates <strong>fresh SIP flow</strong> (<code>SIP: CONTINUE / PAUSE / STOP</code>) from <strong>existing shares</strong> (<code>HOLD / TRIM / SELL</code>).</span>
+        <button type="button" class="btn-xs btn-copy" onclick="setSectorFilter('ALL')">Show All Sectors</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Sector / Industry &amp; Stocks</th><th class="num">Stocks</th><th class="num">Invested</th><th class="num">Current Value</th><th class="num">Profit (P&amp;L)</th><th class="num">% of Equities</th><th>Sector Status &amp; SIPs</th></tr></thead>
+          <tbody>{sec_rows_html}</tbody>
+        </table>
+      </div>
+    </details>
+
     <div class="toolbar">
       <div class="pill-group">
         <button type="button" class="filter-pill active" data-act="ALL" onclick="setActionFilter('ALL', this)">All Rows</button>
@@ -2135,7 +2225,14 @@ def render_stocks_page(data: dict) -> str:
         <button type="button" class="filter-pill pan-pill active" onclick="setPanFilter('ALL', this)">All PANs</button>
         <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Self', this)">Self PAN</button>
         <button type="button" class="filter-pill pan-pill" onclick="setPanFilter('Spouse', this)">Spouse PAN</button>
-        <input id="sym-search" class="input-sm" type="search" placeholder="Search symbol, company, broker code, ISIN..." oninput="applyStockFilters()">
+        <select id="sector-filter" class="input-sm" onchange="setSectorFilter(this.value)">{sec_filter_opts}</select>
+        <select id="sip-filter" class="input-sm" onchange="setSipFilter(this.value)">
+          <option value="ALL">All SIP Calls</option>
+          <option value="CONTINUE">SIP: CONTINUE</option>
+          <option value="PAUSE">SIP: PAUSE</option>
+          <option value="STOP">SIP: STOP</option>
+        </select>
+        <input id="sym-search" class="input-sm" type="search" placeholder="Search symbol, company, sector, ISIN..." oninput="applyStockFilters()">
       </div>
     </div>
 
@@ -2213,6 +2310,8 @@ def render_stocks_page(data: dict) -> str:
     extra_js = """
     window.__actFilter = 'ALL';
     window.__panFilter = 'ALL';
+    window.__sectorFilter = 'ALL';
+    window.__sipFilter = 'ALL';
 
     function setActionFilter(act, btn) {
       window.__actFilter = act;
@@ -2244,16 +2343,35 @@ def render_stocks_page(data: dict) -> str:
       applyStockFilters();
     }
 
+    function setSectorFilter(sec) {
+      window.__sectorFilter = sec || 'ALL';
+      const sel = document.getElementById('sector-filter');
+      if (sel) sel.value = window.__sectorFilter;
+      document.querySelectorAll('tr.sec-row').forEach(r => {
+        r.style.background = (window.__sectorFilter !== 'ALL' && r.dataset.sector === window.__sectorFilter) ? '#eff6ff' : '';
+      });
+      applyStockFilters();
+    }
+
+    function setSipFilter(sip) {
+      window.__sipFilter = sip || 'ALL';
+      applyStockFilters();
+    }
+
     function applyStockFilters() {
       const q = (document.getElementById('sym-search')?.value || '').trim().toUpperCase();
       document.querySelectorAll('tr.stock-row').forEach(row => {
         const hay = (row.dataset.search || row.dataset.symbol || '').toUpperCase();
         const act = row.dataset.action || '';
         const pan = row.dataset.pan || '';
+        const sec = row.dataset.sector || '';
+        const sip = row.dataset.sip || '';
         const matchAct = window.__actFilter === 'ALL' || act === window.__actFilter;
         const matchPan = window.__panFilter === 'ALL' || pan === window.__panFilter;
+        const matchSec = window.__sectorFilter === 'ALL' || sec === window.__sectorFilter;
+        const matchSip = window.__sipFilter === 'ALL' || sip === window.__sipFilter;
         const matchQ = !q || hay.includes(q);
-        row.style.display = (matchAct && matchPan && matchQ) ? '' : 'none';
+        row.style.display = (matchAct && matchPan && matchSec && matchSip && matchQ) ? '' : 'none';
       });
     }
 
