@@ -254,6 +254,9 @@ class WebDashboardTests(unittest.TestCase):
         self.assertIn("openMfStudyDetail(", page3)
         self.assertIn("id=\"mf-study-1\"", page3)
         self.assertIn("id=\"mf-study-2\"", page3)
+        self.assertIn("id=\"mf-empty-row\"", page3)
+        self.assertIn("resetMfFilters()", page3)
+        self.assertLess(page3.index('id="mf-consolidated"'), page3.index('data-mfact="ALL"'))
         self.assertGreaterEqual(page3.count("Status &amp; Execute"), 5)
         self.assertLess(
             page3.index("A. Consolidated Mutual Fund Recommendations"),

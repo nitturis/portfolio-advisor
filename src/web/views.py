@@ -3508,7 +3508,16 @@ def render_mutual_funds_page(data: dict) -> str:
             f' <a class="btn-xs btn-copy" href="https://www.nseindia.com/get-quotes/equity?symbol={_e(etf["symbol"])}" target="_blank" rel="noopener">NSE iNAV ↗</a></td>'
             f'</tr>'
         )
-    etf_rows_html = "".join(etf_rows_list) or '<tr><td colspan="8" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
+    etf_rows_html = "".join(etf_rows_list)
+    if etf_rows_html:
+        etf_rows_html += (
+            '<tr id="etf-empty-row" style="display:none"><td colspan="8">'
+            '<div class="alert-item" style="margin:4px 0">No matching Demat ETFs for the active Broker / Search filter. '
+            '<button type="button" class="btn-xs btn-copy" onclick="resetMfFilters()" style="margin-left:8px">Show All</button></div>'
+            '</td></tr>'
+        )
+    else:
+        etf_rows_html = '<tr><td colspan="8" class="muted">No demat Equity/Gold ETFs found.</td></tr>'
 
     fd_cmp = mf.get("fd_vs_mf") or {}
     fd_cmp_rows_list = []
@@ -3605,7 +3614,21 @@ def render_mutual_funds_page(data: dict) -> str:
             f'<div class="muted" style="margin-top:4px">{_e(c["final_reason"])}</div>{exec_btn}</td>'
             f'</tr>'
         )
-    cons_mf_rows_html = "".join(cons_rows_list) or '<tr><td colspan="6" class="muted">No mutual fund holdings found.</td></tr>'
+    cons_mf_rows_html = "".join(cons_rows_list)
+    if cons_mf_rows_html:
+        cons_mf_rows_html += (
+            '<tr id="mf-empty-row" style="display:none"><td colspan="6">'
+            '<div class="alert-item" style="margin:6px 0">'
+            '<strong>No matching Mutual Funds</strong> under <em>A. Consolidated Mutual Fund Recommendations</em> for the selected Action / Broker / Search filter. '
+            '<button type="button" class="btn-xs btn-copy" onclick="resetMfFilters()" style="margin-left:8px">Reset Filters</button>'
+            '</div></td></tr>'
+        )
+    else:
+        cons_mf_rows_html = (
+            '<tr id="mf-empty-row"><td colspan="6">'
+            '<div class="alert-item" style="margin:6px 0">No mutual fund holdings found. Upload your ICICI Mutual Fund / Zerodha Coin export in Overview &rarr; Inbox.</div>'
+            '</td></tr>'
+        )
 
     tax_cards = "".join(
         f'<div class="alert-item"><strong>{_e(t)}:</strong> {_e(desc)}</div>'
@@ -3647,27 +3670,26 @@ def render_mutual_funds_page(data: dict) -> str:
       </div>
     </section>
 
-    <div class="toolbar">
-      <div class="pill-group">
-        <button type="button" class="filter-pill active" data-mfact="ALL" onclick="setMfFilter('ALL', this)">All Schemes ({len(cons_mfs)})</button>
-        <button type="button" class="filter-pill" data-mfact="BUY" onclick="setMfFilter('BUY', this)">BUY / SIP Direct ({mf_cnts.get('BUY', 0)})</button>
-        <button type="button" class="filter-pill" data-mfact="SELL" onclick="setMfFilter('SELL', this)">SELL / Exit Regular ({mf_cnts.get('SELL', 0)})</button>
-        <button type="button" class="filter-pill" data-mfact="TRIM" onclick="setMfFilter('TRIM', this)">TRIM / Part-Switch ({mf_cnts.get('TRIM', 0)})</button>
-        <button type="button" class="filter-pill" data-mfact="HOLD" onclick="setMfFilter('HOLD', this)">HOLD ({mf_cnts.get('HOLD', 0)})</button>
-      </div>
-      <div class="pill-group">
-        <button type="button" class="filter-pill active" data-mfbrk="ALL" onclick="setMfBrokerFilter('ALL', this)">All Brokers ({len(cons_mfs)} MF · {len(etf_list_all)} ETF)</button>
-        <button type="button" class="filter-pill" data-mfbrk="ICICI Direct" onclick="setMfBrokerFilter('ICICI Direct', this)">ICICI Direct ({icici_mf_cnt} MF · {icici_etf_cnt} ETF)</button>
-        <button type="button" class="filter-pill" data-mfbrk="Zerodha" onclick="setMfBrokerFilter('Zerodha', this)">Zerodha ({zerodha_mf_cnt} MF · {zerodha_etf_cnt} ETF)</button>
-        <input id="mf-search" class="input-sm" type="search" placeholder="Search scheme / ETF..." oninput="applyMfFilters()">
-      </div>
-    </div>
-
     <section id="mf-consolidated" class="card">
       <div class="card-header">
         <div>
           <h2 class="card-title">A. Consolidated Mutual Fund Recommendations (All Studies Reconciled)</h2>
-          <p class="card-sub">Execution guideline: Click any study column header or cell link below to jump straight into its matching detail table — <button type="button" class="study-jump" onclick="openMfStudyDetail('tax', '', '#mf-study-1')">Study 1: Tax / Switch (B.1–B.4) ↘</button> · <button type="button" class="study-jump" onclick="openMfStudyDetail('varsity')">Study 2: Varsity Risk (B.5) ↘</button> · <button type="button" class="study-jump" onclick="openMfStudyDetail('passive')">Study 3: Passive / Fee (D) ↘</button>.</p>
+          <p class="card-sub">Execution guideline: Filter by Action, Broker, or Search below, and click any study column header or cell link to jump straight into its matching detail table — <button type="button" class="study-jump" onclick="openMfStudyDetail('tax', '', '#mf-study-1')">Study 1: Tax / Switch (B.1–B.4) ↘</button> · <button type="button" class="study-jump" onclick="openMfStudyDetail('varsity')">Study 2: Varsity Risk (B.5) ↘</button> · <button type="button" class="study-jump" onclick="openMfStudyDetail('passive')">Study 3: Passive / Fee (D) ↘</button>.</p>
+        </div>
+      </div>
+      <div class="toolbar" style="background:#f8fafc;margin-bottom:12px;padding:10px 12px;border-radius:10px">
+        <div class="pill-group">
+          <button type="button" class="filter-pill active" data-mfact="ALL" onclick="setMfFilter('ALL', this)">All Schemes ({len(cons_mfs)})</button>
+          <button type="button" class="filter-pill" data-mfact="BUY" onclick="setMfFilter('BUY', this)">BUY / SIP Direct ({mf_cnts.get('BUY', 0)})</button>
+          <button type="button" class="filter-pill" data-mfact="SELL" onclick="setMfFilter('SELL', this)">SELL / Exit Regular ({mf_cnts.get('SELL', 0)})</button>
+          <button type="button" class="filter-pill" data-mfact="TRIM" onclick="setMfFilter('TRIM', this)">TRIM / Part-Switch ({mf_cnts.get('TRIM', 0)})</button>
+          <button type="button" class="filter-pill" data-mfact="HOLD" onclick="setMfFilter('HOLD', this)">HOLD ({mf_cnts.get('HOLD', 0)})</button>
+        </div>
+        <div class="pill-group">
+          <button type="button" class="filter-pill active" data-mfbrk="ALL" onclick="setMfBrokerFilter('ALL', this)">All Brokers ({len(cons_mfs)} MF · {len(etf_list_all)} ETF)</button>
+          <button type="button" class="filter-pill" data-mfbrk="ICICI Direct" onclick="setMfBrokerFilter('ICICI Direct', this)">ICICI Direct ({icici_mf_cnt} MF · {icici_etf_cnt} ETF)</button>
+          <button type="button" class="filter-pill" data-mfbrk="Zerodha" onclick="setMfBrokerFilter('Zerodha', this)">Zerodha ({zerodha_mf_cnt} MF · {zerodha_etf_cnt} ETF)</button>
+          <input id="mf-search" class="input-sm" type="search" placeholder="Search scheme / ETF..." oninput="applyMfFilters()">
         </div>
       </div>
       <div class="table-wrap">
@@ -3851,9 +3873,17 @@ def render_mutual_funds_page(data: dict) -> str:
       applyMfFilters();
     }
 
+    function resetMfFilters() {
+      const sEl = document.getElementById('mf-search');
+      if (sEl) sEl.value = '';
+      setMfFilter('ALL', document.querySelector('.toolbar .filter-pill[data-mfact="ALL"]'));
+      setMfBrokerFilter('ALL', document.querySelector('.toolbar .filter-pill[data-mfbrk="ALL"]'));
+    }
+
     function applyMfFilters() {
       const q = (document.getElementById('mf-search')?.value || '').trim().toUpperCase();
       const brkF = window.__mfBrokerFilter || 'ALL';
+      let visibleMf = 0;
       document.querySelectorAll('tr.mf-row').forEach(row => {
         const nm = (row.dataset.name || '').toUpperCase();
         const k = row.dataset.kind || '';
@@ -3861,9 +3891,27 @@ def render_mutual_funds_page(data: dict) -> str:
         const matchK = window.__mfFilter === 'ALL' || k === window.__mfFilter;
         const matchB = brkF === 'ALL' || brk === brkF;
         const matchQ = !q || nm.includes(q);
-        row.style.display = (matchK && matchB && matchQ) ? '' : 'none';
+        const show = matchK && matchB && matchQ;
+        row.style.display = show ? '' : 'none';
+        if (show) visibleMf += 1;
       });
-      document.querySelectorAll('tr.etf-audit-row, tr.mf-sub-row').forEach(row => {
+      const mfEmpty = document.getElementById('mf-empty-row');
+      if (mfEmpty) mfEmpty.style.display = visibleMf === 0 ? '' : 'none';
+
+      let visibleEtf = 0;
+      document.querySelectorAll('tr.etf-audit-row').forEach(row => {
+        const nm = (row.dataset.name || '').toUpperCase();
+        const brk = row.dataset.broker || '';
+        const matchB = brkF === 'ALL' || brk === brkF;
+        const matchQ = !q || nm.includes(q);
+        const show = matchB && matchQ;
+        row.style.display = show ? '' : 'none';
+        if (show) visibleEtf += 1;
+      });
+      const etfEmpty = document.getElementById('etf-empty-row');
+      if (etfEmpty) etfEmpty.style.display = visibleEtf === 0 ? '' : 'none';
+
+      document.querySelectorAll('tr.mf-sub-row').forEach(row => {
         const nm = (row.dataset.name || '').toUpperCase();
         const brk = row.dataset.broker || '';
         const matchB = brkF === 'ALL' || brk === brkF;
