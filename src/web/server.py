@@ -9,8 +9,9 @@ import os
 import threading
 import time
 import traceback
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
+from src.web.auth import SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, AuthManager
 from src.web.service import (
     CSV_TEMPLATES,
     AdvisorConfig,
@@ -29,6 +30,7 @@ from src.web.service import (
 )
 from src.web.views import (
     render_ai_audit_page,
+    render_login_page,
     render_mutual_funds_page,
     render_opportunities_page,
     render_overview_page,
@@ -58,10 +60,18 @@ def parse_multipart_files(content_type: str, body: bytes) -> list[tuple[str, byt
     return files
 
 
+def _safe_next_url(raw_next: str | None) -> str:
+    val = str(raw_next or "/").strip()
+    if not val.startswith("/") or val.startswith("//"):
+        return "/"
+    return val
+
+
 def make_handler(cfg: AdvisorConfig):
     """Build a request handler class bound to `cfg`."""
     jobs_lock = threading.Lock()
     refresh_jobs: dict[str, dict] = {}
+    auth_mgr = AuthManager(cfg.auth_config_path)
 
     def _start_bg_job(kind: str, fn) -> str:
         job_id = f"{kind}-{int(time.time() * 1000)}"
@@ -101,29 +111,65 @@ def make_handler(cfg: AdvisorConfig):
                 return
             super().log_message(format, *args)
 
-        def _send_html(self, status: int, html_text: str) -> None:
+        def _send_html(self, status: int, html_text: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
             raw = html_text.encode("utf-8")
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                for hk, hv in (extra_headers or []):
+                    self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError):
                 return
 
-        def _send_json(self, status: int, payload: dict) -> None:
+        def _send_json(self, status: int, payload: dict, extra_headers: list[tuple[str, str]] | None = None) -> None:
             raw = json.dumps(payload, default=str).encode("utf-8")
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                for hk, hv in (extra_headers or []):
+                    self.send_header(hk, hv)
                 self.end_headers()
                 self.wfile.write(raw)
             except (BrokenPipeError, ConnectionResetError):
                 return
+
+        def _send_redirect(self, location: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
+            try:
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                for hk, hv in (extra_headers or []):
+                    self.send_header(hk, hv)
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+        def _session_cookie_header(self, token: str, max_age: int = SESSION_TTL_SECONDS) -> tuple[str, str]:
+            return (
+                "Set-Cookie",
+                f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={int(max_age)}",
+            )
+
+        def _is_authenticated(self) -> bool:
+            if not auth_mgr.is_enabled():
+                return True
+            return auth_mgr.extract_session_user(self.headers.get("Cookie")) is not None
+
+        def _require_auth(self, is_api: bool = False) -> bool:
+            if self._is_authenticated():
+                return True
+            if is_api:
+                self._send_json(401, {"ok": False, "error": "Authentication required.", "login_url": "/login"})
+            else:
+                nxt = quote(self.path or "/", safe="/?=&")
+                self._send_redirect(f"/login?next={nxt}")
+            return False
 
         def do_GET(self) -> None:
             parsed_url = urlparse(self.path)
@@ -132,6 +178,22 @@ def make_handler(cfg: AdvisorConfig):
             try:
                 if path == "/health":
                     self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/login":
+                    next_url = _safe_next_url((query.get("next") or ["/"])[0])
+                    if auth_mgr.is_enabled() and self._is_authenticated():
+                        self._send_redirect(next_url)
+                        return
+                    self._send_html(200, render_login_page(next_url=next_url, auth_enabled=auth_mgr.is_enabled()))
+                    return
+
+                if path == "/logout":
+                    clear_hdr = self._session_cookie_header("", max_age=0)
+                    self._send_redirect("/login", extra_headers=[clear_hdr])
+                    return
+
+                if not self._require_auth(is_api=path.startswith("/api/")):
                     return
 
                 if path == "/api/refresh-status":
@@ -164,6 +226,7 @@ def make_handler(cfg: AdvisorConfig):
                     return
 
                 data = load_portfolio_dashboard(cfg, refresh_live=False, write_reports=False)
+                data["auth"] = {"enabled": auth_mgr.is_enabled(), "username": auth_mgr.current_username()}
                 if path == "/":
                     self._send_html(200, render_overview_page(data))
                 elif path == "/stocks":
@@ -200,6 +263,66 @@ def make_handler(cfg: AdvisorConfig):
                 return
 
             body = self.rfile.read(length) if length > 0 else b""
+            client_ip = (self.client_address[0] if self.client_address else "unknown")
+
+            if path == "/api/login":
+                try:
+                    if auth_mgr.is_rate_limited(client_ip):
+                        self._send_json(429, {"ok": False, "error": "Too many failed login attempts. Wait 60 seconds."})
+                        return
+                    req_json = json.loads(body.decode("utf-8") or "{}")
+                    user = str(req_json.get("username") or "").strip()
+                    pw = str(req_json.get("password") or "")
+                    next_url = _safe_next_url(req_json.get("next"))
+                    if not auth_mgr.is_enabled():
+                        self._send_json(400, {"ok": False, "error": "Web login is not enabled yet. Configure it in Settings."})
+                        return
+                    if not auth_mgr.verify_credentials(user, pw):
+                        auth_mgr.record_failure(client_ip)
+                        self._send_json(401, {"ok": False, "error": "Invalid username or password."})
+                        return
+                    auth_mgr.clear_failures(client_ip)
+                    tok = auth_mgr.issue_session_token(auth_mgr.current_username())
+                    self._send_json(
+                        200,
+                        {"ok": True, "username": auth_mgr.current_username(), "next": next_url},
+                        extra_headers=[self._session_cookie_header(tok)],
+                    )
+                except Exception as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                return
+
+            if path == "/api/logout":
+                self._send_json(200, {"ok": True}, extra_headers=[self._session_cookie_header("", max_age=0)])
+                return
+
+            if not self._require_auth(is_api=True):
+                return
+
+            if path == "/api/auth/config":
+                try:
+                    req_json = json.loads(body.decode("utf-8") or "{}")
+                    enabled = bool(req_json.get("enabled", True))
+                    username = str(req_json.get("username") or auth_mgr.current_username()).strip()
+                    new_pw = str(req_json.get("new_password") or "")
+                    cur_pw = str(req_json.get("current_password") or "")
+                    if auth_mgr.is_enabled():
+                        if not auth_mgr.verify_credentials(auth_mgr.current_username(), cur_pw):
+                            self._send_json(401, {"ok": False, "error": "Current password is incorrect."})
+                            return
+                    res = auth_mgr.set_credentials(username, new_pw, enabled=enabled)
+                    extra_hdrs = []
+                    if res["enabled"]:
+                        tok = auth_mgr.issue_session_token(res["username"])
+                        extra_hdrs.append(self._session_cookie_header(tok))
+                    else:
+                        extra_hdrs.append(self._session_cookie_header("", max_age=0))
+                    self._send_json(200, res, extra_headers=extra_hdrs)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                except Exception as exc:
+                    self._send_json(500, {"ok": False, "error": str(exc)})
+                return
 
             if path == "/api/upload":
                 try:
@@ -370,6 +493,11 @@ def main() -> None:
     parser.add_argument("--profile", default="config/user_profile.json", help="User profile JSON")
     parser.add_argument("--assets", default="config/other_assets.json", help="Other assets JSON")
     parser.add_argument("--symbol-map", default="config/symbol_map.json", help="Symbol override JSON")
+    parser.add_argument(
+        "--set-login",
+        default="",
+        help="Optional USERNAME:PASSWORD to initialize or rotate Web UI login credentials and exit",
+    )
     args = parser.parse_args()
 
     cfg = AdvisorConfig(
@@ -378,6 +506,13 @@ def main() -> None:
         assets_path=args.assets,
         symbol_map_path=args.symbol_map,
     )
+    if args.set_login:
+        if ":" not in args.set_login:
+            raise SystemExit("Expected --set-login USERNAME:PASSWORD")
+        u, p = args.set_login.split(":", 1)
+        res = AuthManager(cfg.auth_config_path).set_credentials(u, p, enabled=True)
+        print(f"Configured Web UI login for user '{res['username']}' in {cfg.auth_config_path}")
+        return
     server = create_server(host=args.host, port=args.port, cfg=cfg)
     print(f"Portfolio Advisor Web UI running at http://{args.host}:{args.port}/")
     print("  Page 1 (Overview & Inbox) : /")

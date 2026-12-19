@@ -96,6 +96,7 @@ class AdvisorConfig:
     isin_cache_path: str = "data/cache/isin_nse_map.json"
     llm_config_path: str = "config/llm_providers.json"
     llm_secrets_dir: str = "llm_secrets"
+    auth_config_path: str = "llm_secrets/web_auth.json"
     reports_dir: str = "reports"
 
 

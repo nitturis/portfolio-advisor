@@ -139,6 +139,7 @@ class WebDashboardTests(unittest.TestCase):
             history_db_path=os.path.join(self.tmp.name, "history.db"),
             llm_config_path=os.path.join(self.tmp.name, "llm_providers.json"),
             llm_secrets_dir=os.path.join(self.tmp.name, "llm_secrets"),
+            auth_config_path=os.path.join(self.tmp.name, "web_auth.json"),
             reports_dir=os.path.join(self.tmp.name, "reports"),
         )
         with open(self.cfg.verifications_cache_path, "w", encoding="utf-8") as f:
@@ -617,6 +618,86 @@ class WebDashboardTests(unittest.TestCase):
         st_get_llm, raw_get_llm = self._get("/api/llm-config")
         self.assertEqual(st_get_llm, 200)
         self.assertNotIn("fake_gnani_secret_for_web_test_999", raw_get_llm)
+
+    def test_login_session_protection_and_logout(self) -> None:
+        import http.client
+
+        # 1. Enable login via /api/auth/config (simulating Settings UI setup)
+        setup_req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/api/auth/config",
+            data=json.dumps({"enabled": True, "username": "shiva", "new_password": "StrongPass!99"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(setup_req) as resp:
+            self.assertEqual(resp.status, 200)
+            out = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(out["enabled"])
+            self.assertEqual(out["username"], "shiva")
+            self.assertIn("pa_session=", resp.headers.get("Set-Cookie", ""))
+
+        # 2. Unauthenticated browser request redirects 302 -> /login
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/stocks")
+        r1 = conn.getresponse()
+        r1.read()
+        self.assertEqual(r1.status, 302)
+        self.assertIn("/login?next=/stocks", r1.getheader("Location", ""))
+
+        # 3. Unauthenticated API request returns 401
+        conn.request("GET", "/api/portfolio")
+        r_api = conn.getresponse()
+        r_api.read()
+        self.assertEqual(r_api.status, 401)
+
+        # 4. /health and /login remain accessible
+        conn.request("GET", "/health")
+        r_h = conn.getresponse()
+        r_h.read()
+        self.assertEqual(r_h.status, 200)
+
+        conn.request("GET", "/login")
+        r_l = conn.getresponse()
+        login_html = r_l.read().decode("utf-8")
+        self.assertEqual(r_l.status, 200)
+        self.assertIn("Sign In", login_html)
+
+        # 5. Wrong password returns 401 and triggers 429 lockout after 5 failures
+        for idx in range(6):
+            conn.request(
+                "POST",
+                "/api/login",
+                body=json.dumps({"username": "shiva", "password": "wrong"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            r_bad = conn.getresponse()
+            r_bad.read()
+            if idx < 5:
+                self.assertEqual(r_bad.status, 401)
+            else:
+                self.assertEqual(r_bad.status, 429)
+
+        # 6. Direct AuthManager session test + valid login after clearing limiter or fresh server
+        from src.web.auth import AuthManager
+
+        mgr = AuthManager(self.cfg.auth_config_path)
+        self.assertTrue(mgr.is_enabled())
+        self.assertTrue(mgr.verify_credentials("shiva", "StrongPass!99"))
+        self.assertFalse(mgr.verify_credentials("shiva", "wrong"))
+        tok = mgr.issue_session_token("shiva")
+        conn.request("GET", "/stocks", headers={"Cookie": f"pa_session={tok}"})
+        r_ok = conn.getresponse()
+        stocks_html = r_ok.read().decode("utf-8")
+        self.assertEqual(r_ok.status, 200)
+        self.assertIn('href="/logout"', stocks_html)
+
+        # 7. /logout clears cookie and redirects to /login
+        conn.request("GET", "/logout", headers={"Cookie": f"pa_session={tok}"})
+        r_out = conn.getresponse()
+        r_out.read()
+        self.assertEqual(r_out.status, 302)
+        self.assertIn("Max-Age=0", r_out.getheader("Set-Cookie", ""))
+        conn.close()
 
 
 if __name__ == "__main__":

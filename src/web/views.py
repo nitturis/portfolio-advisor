@@ -1582,7 +1582,76 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSigna
 """
 
 
-def _render_shell(title: str, active_nav: str, ref_date: str, body_html: str, extra_js: str = "") -> str:
+def render_login_page(next_url: str = "/", auth_enabled: bool = True) -> str:
+    """Standalone login page protecting the Web Dashboard."""
+    safe_next = next_url if (next_url.startswith("/") and not next_url.startswith("//")) else "/"
+    info_note = (
+        ""
+        if auth_enabled else
+        '<div class="alert-item alert-warn" style="margin-bottom:14px">Login is not currently enabled. Go to <a href="/settings#web-auth-security">Settings &rarr; Web Login &amp; Security</a> to set a username and password.</div>'
+    )
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign In · Portfolio Advisor</title>
+  <style>{_BASE_CSS}</style>
+</head>
+<body style="display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px">
+  <div class="card" style="max-width:410px;width:100%;padding:24px;margin:0">
+    <div style="margin-bottom:16px">
+      <div style="font-size:12px;font-weight:700;color:var(--accent);text-transform:uppercase;letter-spacing:0.05em">Portfolio &amp; Goal Advisor</div>
+      <h1 style="margin:4px 0 6px;font-size:21px">Sign In</h1>
+      <p class="card-sub" style="margin:0">Enter your local dashboard credentials to unlock holdings, tax switches, and broker actions.</p>
+    </div>
+    {info_note}
+    <div id="login-err" class="alert-item alert-bad" style="display:none;margin-bottom:12px"></div>
+    <form onsubmit="return submitLogin(event)">
+      <input type="hidden" id="login-next" value="{_e(safe_next)}">
+      <div style="margin-bottom:12px">
+        <label class="muted" style="display:block;font-weight:600;margin-bottom:4px">Username</label>
+        <input id="login-user" class="input-sm" style="width:100%;padding:9px 11px;font-size:14px" autocomplete="username" value="admin" required>
+      </div>
+      <div style="margin-bottom:16px">
+        <label class="muted" style="display:block;font-weight:600;margin-bottom:4px">Password</label>
+        <input id="login-pass" type="password" class="input-sm" style="width:100%;padding:9px 11px;font-size:14px" autocomplete="current-password" placeholder="Enter password" required autofocus>
+      </div>
+      <button id="login-btn" type="submit" class="btn btn-primary" style="width:100%;justify-content:center;padding:10px;font-size:14px">Sign In</button>
+    </form>
+  </div>
+  <script>
+    async function submitLogin(ev) {{
+      ev.preventDefault();
+      const btn = document.getElementById('login-btn');
+      const errEl = document.getElementById('login-err');
+      if (errEl) errEl.style.display = 'none';
+      if (btn) {{ btn.disabled = true; btn.textContent = 'Signing in...'; }}
+      try {{
+        const res = await fetch('/api/login', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json' }},
+          body: JSON.stringify({{
+            username: document.getElementById('login-user')?.value || '',
+            password: document.getElementById('login-pass')?.value || '',
+            next: document.getElementById('login-next')?.value || '/',
+          }}),
+        }});
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Login failed');
+        window.location.href = out.next || '/';
+      }} catch (err) {{
+        if (errEl) {{ errEl.textContent = err.message; errEl.style.display = 'block'; }}
+        if (btn) {{ btn.disabled = false; btn.textContent = 'Sign In'; }}
+      }}
+      return false;
+    }}
+  </script>
+</body>
+</html>"""
+
+
+def _render_shell(title: str, active_nav: str, ref_date: str, body_html: str, extra_js: str = "", auth_enabled: bool = False) -> str:
     nav_items = [
         ("overview", "/", "1. Overview & Goals"),
         ("stocks", "/stocks", "2. Stocks & ETFs"),
@@ -1616,6 +1685,7 @@ def _render_shell(title: str, active_nav: str, ref_date: str, body_html: str, ex
         <button id="btn-refresh-live" type="button" class="btn btn-primary" onclick="refreshLiveMarket()">
           Refresh Live Prices &amp; YoY
         </button>
+        {('<a href="/logout" class="btn btn-dark" title="Sign out of Web UI">Sign Out</a>' if auth_enabled else '')}
       </div>
     </div>
   </header>
@@ -2204,7 +2274,7 @@ def render_overview_page(data: dict) -> str:
       return false;
     }}
     """
-    return _render_shell("Overview & Goals", "overview", s["ref_date"], body, extra_js=extra_js)
+    return _render_shell("Overview & Goals", "overview", s["ref_date"], body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
 
 
 def render_stocks_page(data: dict) -> str:
@@ -2217,6 +2287,7 @@ def render_stocks_page(data: dict) -> str:
             "stocks",
             ref_date,
             f'<div class="card"><h2>Stocks &amp; ETFs</h2><p>{_e(st.get("reason", "No stock holdings found."))}</p></div>',
+            auth_enabled=bool((data.get("auth") or {}).get("enabled")),
         )
 
     # Guardrails
@@ -2774,7 +2845,7 @@ def render_stocks_page(data: dict) -> str:
       }
     });
     """
-    return _render_shell("Stocks & ETFs", "stocks", ref_date, body, extra_js=extra_js)
+    return _render_shell("Stocks & ETFs", "stocks", ref_date, body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
 
 
 def render_ai_audit_page(data: dict) -> str:
@@ -2787,6 +2858,7 @@ def render_ai_audit_page(data: dict) -> str:
             "ai",
             ref_date,
             f'<div class="card"><h2>AI Exit Audit</h2><p>{_e(st.get("reason", "No stock holdings found."))}</p></div>',
+            auth_enabled=bool((data.get("auth") or {}).get("enabled")),
         )
 
     verif_map = st.get("verifications") or {}
@@ -3302,7 +3374,7 @@ def render_ai_audit_page(data: dict) -> str:
       }
     }
     """
-    return _render_shell("AI Exit Audit (1.3.D)", "ai", ref_date, body, extra_js=extra_js)
+    return _render_shell("AI Exit Audit (1.3.D)", "ai", ref_date, body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
 
 
 def _build_etf_audit_rows(pa: dict) -> str:
@@ -4040,7 +4112,7 @@ def render_mutual_funds_page(data: dict) -> str:
       }
     });
     """
-    return _render_shell("Mutual Funds & Tax", "mf", mf["ref_date"], body, extra_js=extra_js)
+    return _render_shell("Mutual Funds & Tax", "mf", mf["ref_date"], body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
 
 
 def render_sip_plan_page(data: dict) -> str:
@@ -4471,7 +4543,7 @@ def render_sip_plan_page(data: dict) -> str:
       }
     }
     """
-    return _render_shell("SIP & Kids Goal Plan", "sip", ref_dt_lbl, body, extra_js=extra_js)
+    return _render_shell("SIP & Kids Goal Plan", "sip", ref_dt_lbl, body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
 
 
 def _json_script_safe(obj: object) -> str:
@@ -4825,6 +4897,23 @@ def render_settings_page(data: dict) -> str:
       <button type="button" class="btn btn-primary" onclick="saveAllSettings()">Save All Settings</button>
     </div>
 
+    <section id="web-auth-security" class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Web Dashboard Login &amp; Security</h2>
+          <p class="card-sub">Protect LAN / browser access with a password stored locally as a PBKDF2-SHA256 hash inside <code>llm_secrets/web_auth.json</code> (never committed to Git).</p>
+        </div>
+        <span class="badge {"badge-hold" if (data.get("auth") or {}).get("enabled") else "badge-trim"}">{"Protected by Login" if (data.get("auth") or {}).get("enabled") else "Open (No Password Set)"}</span>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <label class="muted">Username<br><input id="auth-user" class="input-sm" value="{_e((data.get("auth") or {}).get("username", "admin"))}" style="min-width:150px"></label>
+        {('<label class="muted">Current Password<br><input id="auth-cur-pw" type="password" class="input-sm" placeholder="Current password" style="min-width:170px"></label>' if (data.get("auth") or {}).get("enabled") else '<input id="auth-cur-pw" type="hidden" value="">')}
+        <label class="muted">New Password (&ge; 6 chars)<br><input id="auth-new-pw" type="password" class="input-sm" placeholder="New password" style="min-width:180px"></label>
+        <button type="button" class="btn btn-primary" onclick="saveWebAuth(true)">{"Update Login Password" if (data.get("auth") or {}).get("enabled") else "Enable Login Protection"}</button>
+        {('<button type="button" class="btn btn-outline" onclick="saveWebAuth(false)">Disable Login</button>' if (data.get("auth") or {}).get("enabled") else '')}
+      </div>
+    </section>
+
     <details class="card">
       <summary style="cursor:pointer;font-weight:600;color:var(--muted)">Advanced: View / Save Raw JSON Config (Optional)</summary>
       <div class="grid-2" style="margin-top:12px;margin-bottom:0">
@@ -5172,8 +5261,31 @@ def render_settings_page(data: dict) -> str:
         btn.textContent = orig;
       }
     }
+
+    async function saveWebAuth(enableLogin) {
+      const username = (document.getElementById('auth-user')?.value || 'admin').trim();
+      const current_password = document.getElementById('auth-cur-pw')?.value || '';
+      const new_password = document.getElementById('auth-new-pw')?.value || '';
+      if (enableLogin && new_password.length < 6) {
+        showToast('Password must be at least 6 characters.', 5000);
+        return;
+      }
+      try {
+        const res = await fetch('/api/auth/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: Boolean(enableLogin), username, current_password, new_password }),
+        });
+        const out = await res.json();
+        if (!res.ok || !out.ok) throw new Error(out.error || 'Failed to update login settings');
+        showToast(out.enabled ? 'Web login enabled for ' + out.username : 'Web login disabled.');
+        setTimeout(() => window.location.reload(), 400);
+      } catch (err) {
+        showToast('Auth error: ' + err.message, 5000);
+      }
+    }
     """
-    return _render_shell("Profile & Goals Setup", "settings", ref_date, body, extra_js=extra_js)
+    return _render_shell("Profile & Goals Setup", "settings", ref_date, body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
 
 
 def _build_opp_stock_row(
@@ -5722,4 +5834,4 @@ def render_opportunities_page(data: dict) -> str:
       }
     }
     """
-    return _render_shell("Opportunities", "opportunities", ref_date, body, extra_js=extra_js)
+    return _render_shell("Opportunities", "opportunities", ref_date, body, extra_js=extra_js, auth_enabled=bool((data.get("auth") or {}).get("enabled")))
