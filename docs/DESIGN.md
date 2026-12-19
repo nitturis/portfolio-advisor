@@ -62,7 +62,7 @@ flowchart LR
 | **Core Financial Engines** | `src/analytics/engine.py`, `src/analytics/transactions.py` | Goal FV SIP math (`_allocate_goal_sips`), age-based retirement glide path (`100 - age` clamped `[35, 80]`, de-risking `5%/yr` inside lead years), T-24 purchase glide alerts, Feb 1–Mar 15 rebalance + Apr 1–May 31 Corporate NPS alerts, FIFO tax ledger (`LTCG` vs `STCG`), and `analyze_fd_vs_mf()` slab-aware Arbitrage comparison. |
 | **3-Axis IPS & AI Auditor** | `src/analytics/ai_verifier.py` | Quantitative scorer (`evaluate_pre_exit_quantitatively`), `< 55%` missing-data gate (`INSUFFICIENT DATA`), multi-provider LLM runner (`ollama` + `openai_compat` with exponential 429 backoff), and qualitative conflict resolver (`resolve_exit_action`). |
 | **History & Outcomes** | `src/analytics/history_store.py` | SQLite (`data/cache/portfolio_history.db`) tracking daily score snapshots (`score_delta`) and post-decision price outcomes (`Avoided Loss` / `Validated HOLD` / `False SELL Risk`). |
-| **Report & UI Pipeline** | `src/analytics/reports.py`, `src/web/service.py`, `src/web/views.py` | Orchestrates concurrent cached loads & background jobs (`_BG_JOBS`), builds Tab 6 → Tab 7 pipeline (`build_opportunities_data` → `build_mutual_funds_data` → `_build_sip_deployment_plan`), and renders 7 responsive HTML views with mobile card tables and inline glossary popups. |
+| **Report & UI Pipeline** | `src/analytics/reports.py`, `src/web/service.py`, `src/web/views.py`, `src/web/auth.py` | Orchestrates concurrent cached loads & background jobs (`_BG_JOBS`), builds Tab 6 → Tab 7 pipeline (`build_opportunities_data` → `build_mutual_funds_data` → `_build_sip_deployment_plan`), enforces PBKDF2 + HMAC Web UI authentication, and renders 7 responsive HTML views + `/login` with mobile card tables and inline glossary popups. |
 
 ---
 
@@ -108,6 +108,7 @@ Each equity (held or on Tab 6 Watchlist / Market Scan) is evaluated across weigh
 | `data/cache/pre_exit_verifications.json` | JSON | Timestamped AI verification verdicts (`> 7 days` triggers Re-validate) |
 | `data/cache/portfolio_history.db` | SQLite | `score_snapshots` and `decision_history` outcome tracking |
 | `llm_secrets/<provider>.key` | Plaintext (`0600`) | Isolated API credentials outside `config/llm_providers.json` |
+| `llm_secrets/web_auth.json` | JSON (`0600`) | PBKDF2-SHA256 password hash, 16-byte salt, and rotatable HMAC session secret |
 
 ---
 
@@ -115,3 +116,4 @@ Each equity (held or on Tab 6 Watchlist / Market Scan) is evaluated across weigh
 1. **Execution safety:** Kite Publisher / Coin / ICICI action buttons only pre-fill order parameters or copy/open broker order tickets — **zero silent/autonomous order submission**.
 2. **Upload safety:** `parse_multipart_and_save_inbox_upload` sanitizes filenames (`_SAFE_NAME_RE`), prevents path traversal, restricts extensions to `.csv`, `.xls`, `.xlsx`, and caps payloads (`25 MiB`).
 3. **Secret redaction:** `GET /api/llm-config` and `POST /api/llm-config` strip raw keys and store them separately under `llm_secrets/`.
+4. **Web UI & API Authentication (`src/web/auth.py`):** When enabled via `llm_secrets/web_auth.json` (`--set-login` or Tab 5) or `PORTFOLIO_WEB_PASS` env var, all browser pages redirect (`302` → `/login`) and all `/api/*` endpoints return `401` unless authenticated via an `HttpOnly; SameSite=Lax` HMAC-signed `pa_session` cookie (7-day TTL). Failed logins are rate-limited (`5` attempts / `60s` → `429`), and changing/disabling credentials rotates the session secret.

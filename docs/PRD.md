@@ -47,8 +47,8 @@ Indian retail investors using multiple brokers (e.g., ICICI Direct + Zerodha Kit
 - Interactive responsive KPI strip (`EXECUTE SELL`, `TRIM / REVIEW`, `VERIFY / LOW COV`, `HOLD`, `AI VS QUANT CONFLICTS`, `FRESH <= 7d`, `STALE / PENDING`) plus selectable multi-provider LLM dropdown (`Ollama` / `OpenAI-compat`).
 - Quantitative conflict resolver (`AI + Quant Aligned` vs. `Overrides Hedged AI`) + SQLite **Decision Outcome Tracker** (`Avoided Loss`, `Validated HOLD`, `False SELL Risk`).
 
-### Tab 5 — `5. Settings & Goals` (`GET /settings`, `POST /api/config`, `POST /api/llm-config`)
-- Structured visual forms (with `+ Add` / `Remove`) for Investor Profile, Spouse PAN, Children, Tax Regime/Slabs, Goals, Loans, Broker-to-PAN Mapping, EPF/PPF/NPS, Real Estate, and Multi-Provider LLM Credentials (keys isolated in `llm_secrets/`).
+### Tab 5 — `5. Settings & Goals` (`GET /settings`, `POST /api/config`, `POST /api/llm-config`, `POST /api/auth/config`)
+- Structured visual forms (with `+ Add` / `Remove`) for Investor Profile, Spouse PAN, Children, Tax Regime/Slabs, Goals, Loans, Broker-to-PAN Mapping, EPF/PPF/NPS, Real Estate, Multi-Provider LLM Credentials (keys isolated in `llm_secrets/`), and **Web Dashboard Login & Security** (`PBKDF2` password protection + `/login` & `/logout`).
 
 ### Tab 6 — `6. Watchlist & Investment Opportunities` (`GET /opportunities`, `POST /api/watchlist`, `POST /api/watchlist/scan`)
 - **Step 1 of 2 Screening Funnel:** Evaluates manual Watchlist stocks + **Live NSE ETF Bulk Scan** (`iNAV` spread + daily turnover gate) + **Nifty 50 Quality Dip Scan** (`pct_from_52w_high` + 3-Axis IPS scorer) under `15–20` stock count and `<= 8%` concentration caps.
@@ -66,4 +66,5 @@ Indian retail investors using multiple brokers (e.g., ICICI Direct + Zerodha Kit
 ## 5. Non-Functional Requirements
 - **Local-First Reliability:** Works offline on cached market data (`data/cache/`); live refresh degrades gracefully on NSE/Screener rate limits (`429` exponential backoff + cached fallbacks).
 - **Packaging & Operations:** Installable Python package (`pyproject.toml`) exposing `portfolio-advisor-web` and `portfolio-advisor-cli`, compatible with headless Linux `systemd --user` boot-up hosting on LAN (`0.0.0.0:8780`).
-- **Automated Verification:** Full `unittest` regression suite covering parsers, FIFO ledger, 3-axis IPS scorer, AI tool-calling & rate-limit retry, Varsity MF/ETF liquidity, Tab 6 → Tab 7 gates/budgets, and live HTTP server endpoints.
+- **Web & LAN Access Security:** Optional/recommended PBKDF2-SHA256 login (`llm_secrets/web_auth.json` or `PORTFOLIO_WEB_USER` / `PORTFOLIO_WEB_PASS`), `HttpOnly; SameSite=Lax` HMAC session cookies, `/login` + `/logout` flows, `401` API protection, and per-IP brute-force lockout (`429`).
+- **Automated Verification:** Full `unittest` regression suite covering parsers, FIFO ledger, 3-axis IPS scorer, AI tool-calling & rate-limit retry, Varsity MF/ETF liquidity, Tab 6 → Tab 7 gates/budgets, Web login/session protection, and live HTTP server endpoints.

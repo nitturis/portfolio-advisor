@@ -147,7 +147,24 @@ systemctl --user enable --now portfolio-advisor-web.service
 
 ---
 
-### 7. Optional: Multi-LLM Setup for Tab 4 Pre-Exit Audits
+### 7. Secure the Web UI with Login (Recommended for LAN Hosting)
+
+When exposing the dashboard on your local network (`--host 0.0.0.0`), enable password protection:
+
+1. **Via CLI (Headless / First-Time Setup):**
+   ```bash
+   portfolio-advisor-web --set-login admin:YourStrongPassword
+   # Or: python -m src.web.server --set-login admin:YourStrongPassword
+   ```
+   This writes a PBKDF2-SHA256 salted hash (`0600`) to gitignored `llm_secrets/web_auth.json`.
+2. **Via Web UI:** Open **Tab 5 (`/settings`) → Web Dashboard Login & Security** to set, update, or disable your username and password anytime.
+3. **Via Environment Variables (Containers / CI):** Set `PORTFOLIO_WEB_USER` and `PORTFOLIO_WEB_PASS`.
+
+Once enabled, unauthenticated requests redirect to `/login` (or return `401` for `/api/*`), sessions use `HttpOnly; SameSite=Lax` HMAC cookies (`7` days), and repeated bad passwords trigger a 60-second `429` lockout. Use **Sign Out** in the top bar (`/logout`) to clear your session.
+
+---
+
+### 8. Optional: Multi-LLM Setup for Tab 4 Pre-Exit Audits
 1. Open **Tab 5 (`/settings`) → Multi-Provider LLM Configuration**.
 2. Add or enable **Ollama (Local)** or any **OpenAI-Compatible API** (custom endpoint URL, model name, header name such as `Authorization` or `X-API-Key-ID`, optional extra JSON like `{"reasoning_effort": "none"}`).
 3. API keys are saved cleanly inside `llm_secrets/<provider>.key` with `0600` permissions — never inside `config/llm_providers.json`.
